@@ -4,7 +4,7 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.9.0]
 
 - **Fixed: on an active-active cluster, application writes on a node waited for each other.**
   Every write to a replicated table also updated one shared clock row on the node, and held that

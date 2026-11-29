@@ -741,8 +741,8 @@ Replication topology is **configured by the user**, never hardcoded:
   side table on PG/MySQL; a parallel metadata keyspace on Redis, since Redis is
   capture-less), loop suppression, and GC'd tombstones. See `.sisyphus/multi-master-design.md`
   (MM3–MM6). HA leader election (MM8) is still deferred.
-- **No node-wide clock row on the write path (decision, from a production review of a 4-node
-  plan; PG + MySQL).** The capture trigger used to tick `hlc_state` (`UPDATE … WHERE id = 1`) on
+- **No node-wide clock row on the write path (decision, 0.9.0, from a production review of a
+  4-node plan; PG + MySQL).** The capture trigger used to tick `hlc_state` (`UPDATE … WHERE id = 1`) on
   every captured row, so the row lock serialised every application writer on the node until
   commit, let a long transaction block all writers, created new deadlocks, and made replicare's
   apply (`hlc_observe`) contend with the app. Now: (1) **per-key order comes from the key's own

@@ -89,8 +89,8 @@ BEGIN
 END;
 $rc$`
 
-// hlcTickFnDDL is the clock step capture triggers installed by replicare 0.8.6 and
-// earlier call. Current triggers call hlc_now instead. It is kept, unchanged, because
+// hlcTickFnDDL is the clock step capture triggers installed by replicare before 0.9.0
+// call. Current triggers call hlc_now instead. It is kept, unchanged, because
 // those older trigger functions rely on it being strictly increasing (their register
 // stamp is an unconditional overwrite): until a restart's capture install replaces
 // them, they stay correct. It still updates hlc_state, which only raises the floor.
