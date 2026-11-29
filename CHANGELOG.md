@@ -4,6 +4,42 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0]
+
+- **New: every table is checked against the source, again and again, and repaired.** Lag and
+  the catch-up ETA say changes are reaching the target, but not whether rows that were already
+  wrong match. Now, once a sync has caught up, the daemon compares every table with the source,
+  row by row, the same way as `replicare verify`, on connections of its own. Rows that differ are
+  written again from the source, and the table is compared again until it matches. Each table is
+  compared again 24 hours after its last comparison(`check.interval`). It's on by default for
+  Postgres and MySQL syncs; `check: { enabled: false }` turns it off. Where each table stands is
+  kept in the state store, so a restart carries on instead of starting again.
+  - **What to expect after upgrading:** once each sync has caught up, it reads every table in
+    full on both the source and the target, once. To keep that gentle, it checks one table at a
+    time, pauses between key ranges, keeps every query short, and waits whenever the target falls
+    more than a minute behind, so it never slows a catch-up. A large database takes hours for the
+    first round; streaming carries on meanwhile.
+  - **Seeing it:** a new "Data match" row on the Grafana dashboard(re-import it) shows how many
+    tables match the source, how long ago the least recently confirmed one was, and which tables
+    aren't confirmed and why. `replicare status` shows the same in a `data match` line, read from
+    the state store. New metrics: `replicare_table_check_info`,
+    `replicare_table_check_last_ok_timestamp_seconds`, `replicare_table_check_rows_different`,
+    `replicare_check_rows_requeued_total` and `replicare_check_ranges_narrowed_total`; new events
+    `check.round_done`, plus the existing `check.*` ones.
+  - **When it stays off:** on a target that's also a member of an active-active cluster, and for
+    any table another sync or cluster in the same config also writes to on the same target
+    database(rows the other one wrote would look extra, and repairing them would delete them).
+    Both checks, this one and the one for tables copied while the target's triggers fired, now
+    leave such tables alone, and say so at start-up.
+- **Fixed: a table with very large rows couldn't be checked.** `replicare verify`, and the
+  checks the daemon runs, compare a table one key range at a time, and each read has a 30-second
+  limit. On a table whose rows are large(production: about 270 KB each), even 1,000 rows took
+  longer than that, so every attempt failed and the table was never checked. Now a range whose
+  read runs past the limit is tried again at half the size, down to a single row, and the ranges
+  grow back once they're quick again. Only one row that takes longer than the limit on its own
+  still fails the table, with an error that says so. On MySQL the server's own time limit now
+  ends a little before the client's, as on Postgres, so the server stops the read and says why.
+
 ## [0.9.0]
 
 - **Fixed: on an active-active cluster, application writes on a node waited for each other.**

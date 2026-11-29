@@ -61,6 +61,15 @@ const (
 	// MetricTablesToCheck counts tables waiting for an automatic check against the source
 	// (for example, copied while the target's own triggers fired), by where it stands.
 	MetricTablesToCheck = "replicare_tables_to_check"
+	// The regular check of every table against the source (sync check:). Per table and
+	// target: where it stands (one series, state label = not_checked, ok, repairing,
+	// differs, failed), when it last matched, how many rows differed at the last
+	// comparison, and how many rows it has queued to be written again.
+	MetricTableCheckInfo           = "replicare_table_check_info"
+	MetricTableCheckLastOK         = "replicare_table_check_last_ok_timestamp_seconds"
+	MetricTableCheckRowsDifferent  = "replicare_table_check_rows_different"
+	MetricCheckRowsRequeuedTotal   = "replicare_check_rows_requeued_total"
+	MetricCheckRangesNarrowedTotal = "replicare_check_ranges_narrowed_total"
 	// A sync target (or cluster edge) whose start-up failed and is waiting to try again:
 	// 1 while waiting, 0 once it is running. The counter counts the failures. One sync
 	// failing to start no longer stops the daemon's other syncs, so this is how it shows.
@@ -127,6 +136,11 @@ var Metrics = []Metric{
 	{MetricDeltaPurgedTotal, Counter, "Delta rows purged", []string{LabelSync, LabelTable}},
 	{MetricTrackLeftoversRemovedTotal, Counter, "Track rows left by versions before 0.7.0 that the background sweep removed", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricTablesToCheck, Gauge, "Tables waiting to be checked against the source and repaired if they differ (for example, copied while the target's own triggers fired), by state (pending, repairing, ok, drift)", []string{LabelSync, LabelTarget, "state"}},
+	{MetricTableCheckInfo, Gauge, "Where the regular check of a table against the source stands: 1 on its current state (not_checked, ok, repairing, differs, failed)", []string{LabelSync, LabelTarget, LabelTable, "state"}},
+	{MetricTableCheckLastOK, Gauge, "When the regular check last found the table matching the source (Unix seconds; absent until it first does)", []string{LabelSync, LabelTarget, LabelTable}},
+	{MetricTableCheckRowsDifferent, Gauge, "Rows that differed from the source at the table's last comparison (0 when it matched)", []string{LabelSync, LabelTarget, LabelTable}},
+	{MetricCheckRowsRequeuedTotal, Counter, "Rows the regular check found different and queued on the source to be written again", []string{LabelSync, LabelTarget, LabelTable}},
+	{MetricCheckRangesNarrowedTotal, Counter, "Key ranges the check tried again at half the size because a read ran past the time limit (very large rows)", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricCopySkippedTables, Gauge, "Tables marked copied without being copied (skip_initial_copy), by where their check against the source stands (pending, ok, drift, off)", []string{LabelSync, LabelTarget, "check"}},
 	{MetricSyncStartFailed, Gauge, "1 while a sync target is not running because its last attempt failed (starting up, or while streaming) and is waiting to be tried again; 0 from the moment the next attempt starts", []string{LabelSync, LabelTarget}},
 	{MetricSyncStartFailuresTotal, Counter, "Failed attempts to run a sync target, starting up or while streaming (each is retried; the other syncs keep running)", []string{LabelSync, LabelTarget}},
@@ -260,4 +274,6 @@ const (
 	EventCheckRepairing = "check.repairing"
 	EventCheckDrift     = "check.drift"
 	EventCheckFailed    = "check.failed"
+	// EventCheckRoundDone: the regular check found every table matching the source.
+	EventCheckRoundDone = "check.round_done"
 )

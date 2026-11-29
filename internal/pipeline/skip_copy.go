@@ -38,6 +38,9 @@ type SkipCheckResult struct {
 	Keys      []engine.KeyValues
 	Differing int
 	Partial   bool
+	// Narrowed is how many key ranges were tried again at half the size because a read
+	// ran past the time limit.
+	Narrowed int
 }
 
 // skipCheckRetry is the wait before trying again a check that could not run.
@@ -153,7 +156,9 @@ func (s *Syncer) startSkipCheck(ctx context.Context) (wait func()) {
 	var pending []engine.TableRef
 	for _, comp := range s.Components {
 		for _, t := range comp.Order {
-			if kinds[t] != 0 {
+			// A table another job also writes to on this target is never compared (see
+			// CheckShared): it stays marked, and sharedNote says why.
+			if kinds[t] != 0 && !s.CheckShared[t] {
 				pending = append(pending, t)
 			}
 		}
@@ -163,7 +168,10 @@ func (s *Syncer) startSkipCheck(ctx context.Context) (wait func()) {
 	}
 	s.Tel.SetCopySkipped(s.Name, s.Target, len(skipped), 0, 0, 0)
 	s.Tel.SetTablesToCheck(s.Name, s.Target, len(checks), 0, 0, 0)
-	s.caughtUp = make(chan struct{})
+	for _, t := range pending {
+		s.oneTimeCheck.Store(t, true) // the regular check leaves these to this one
+	}
+	s.initCaughtUp()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -240,7 +248,9 @@ func (s *Syncer) runSkipCheck(ctx context.Context, pending []engine.TableRef, ki
 	for len(pending) > 0 {
 		s.recordEvent(ctx, state0(s, "INFO", engine.TableRef{}, checkEvent(kinds[pending[0]], observability.EventCopySkipCheckStarted, observability.EventCheckStarted),
 			fmt.Sprintf("checking %s against the source", tablesWord(len(pending)))))
+		s.checkMu.Lock()
 		results, err := s.SkipCheck(ctx, pending)
+		s.checkMu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
@@ -316,7 +326,17 @@ func (s *Syncer) runSkipCheck(ctx context.Context, pending []engine.TableRef, ki
 			}
 		}
 		publish()
-		pending = append(repairing, retry...)
+		next := append(repairing, retry...)
+		still := make(map[engine.TableRef]bool, len(next))
+		for _, t := range next {
+			still[t] = true
+		}
+		for _, t := range pending {
+			if !still[t] {
+				s.oneTimeCheck.Delete(t) // done here: the regular check takes it from now on
+			}
+		}
+		pending = next
 		if len(pending) == 0 {
 			return
 		}

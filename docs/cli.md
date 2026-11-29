@@ -93,6 +93,19 @@ with `--no-live` too.
 The headline rolls these up across the sync: its phase, the most recent `SEEN`, the most recent
 data movement along with the total rows applied, and(when live) the backlog rollup.
 
+Below the headline, a `data match` line per target sums up the
+[regular check](configuration.md#checking-the-data-matches-check): how many tables were last
+found matching the source, how long ago the least recently confirmed one was, how many haven't
+been checked yet, and a `not confirmed:` line for each table that's repairing, differs or
+couldn't be compared, with why. It's read from the state store, so it costs nothing on the
+databases and shows with `--no-live` too:
+
+```
+  data match on warehouse: 818 of 820 tables match the source (least recently confirmed 21h0m0s ago)
+    not confirmed: public.events: repairing (3 rows with different values; for example keys 41, 97, 112)
+    not confirmed: public.blobs: failed (the comparison could not run: ...)
+```
+
 `status` is live by default. Unless `--no-live` is passed, it also connects to the sync's
 source and targets to add signals that only live in the databases, which is the visibility
 an operator would otherwise get from Grafana:
@@ -171,6 +184,13 @@ table. A sampled check can only find
 differences in the rows it looked at, so an `ok` means "nothing wrong in the sample", not
 "nothing wrong anywhere". In sampled mode the row counts in the report are the rows that were
 checked, not the size of the table.
+
+A range whose read runs past the 30-second limit for one query(usually a table whose rows are
+very large, so even a few thousand take that long to read and hash) is tried again at half the
+size, down to a single row, and the ranges grow back once they're quick again. So a table of
+large rows is still checked, just more slowly; `--json` reports `ranges_narrowed` and
+`smallest_range_rows` for it. Only a single row that takes longer than the limit on its own
+makes the table fail, with an error that says so.
 
 Tables are walked in the source's key order. If the target sorts text keys differently(a
 different collation), rows can land in different ranges on the two sides; the key-by-key

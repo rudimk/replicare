@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -128,6 +129,71 @@ type Sync struct {
 	// as before 0.8.2; "storage" reads every table it can in storage order. Postgres
 	// sources only act on it (14+); "storage" on another engine is refused at load.
 	CopyOrder string `yaml:"copy_order"`
+	// Check compares every table with the source, row by row, again and again while the
+	// sync streams, and repairs what differs. On by default for Postgres and MySQL syncs;
+	// see Check.
+	Check Check `yaml:"check"`
+}
+
+// Check configures the regular check: once the target has caught up, the daemon compares
+// every table with the source, one table and one key range at a time on connections of
+// its own, the same way as `replicare verify`; rows that differ are queued on the source
+// to be written again, and the table is compared again until it matches. Each table is
+// compared again Interval after its last comparison. It reads every table in full on
+// both ends, so it is paced: one table at a time, a pause between ranges, and it waits
+// whenever the target falls behind.
+type Check struct {
+	// Enabled: unset or true → on (Postgres and MySQL syncs whose targets are not
+	// active-active members); false → off.
+	Enabled *bool `yaml:"enabled"`
+	// Interval is how long after a table's last comparison it is compared again
+	// (default 24h).
+	Interval Duration `yaml:"interval"`
+	// Pause is the wait between key ranges (default 100ms).
+	Pause Duration `yaml:"pause"`
+	// ChunkRows is how many rows one key range covers at most (default 10,000; a range
+	// whose read runs past the time limit is split by itself).
+	ChunkRows int `yaml:"chunk_rows"`
+}
+
+// Defaults for the regular check.
+const (
+	defaultCheckInterval = 24 * time.Hour
+	defaultCheckPause    = 100 * time.Millisecond
+)
+
+// CheckInterval returns how long after a table's last comparison it is compared again.
+func (s *Sync) CheckInterval() time.Duration {
+	if s.Check.Interval > 0 {
+		return time.Duration(s.Check.Interval)
+	}
+	return defaultCheckInterval
+}
+
+// CheckPause returns the wait between key ranges of the regular check.
+func (s *Sync) CheckPause() time.Duration {
+	if s.Check.Pause > 0 {
+		return time.Duration(s.Check.Pause)
+	}
+	return defaultCheckPause
+}
+
+// ChecksRegularly reports whether the regular check runs for one target of a sync: on
+// unless set false, for Postgres and MySQL, and never for a target that is also an
+// active-active cluster member (its rows include its peers' data, and repairing them
+// from this source would overwrite them).
+func (c *Config) ChecksRegularly(s *Sync, target string) bool {
+	if s.Check.Enabled != nil && !*s.Check.Enabled {
+		return false
+	}
+	tgt := c.Targets[target]
+	if tgt == nil || (tgt.Engine != "postgres" && tgt.Engine != "mysql") {
+		return false
+	}
+	if id := connIdentity(tgt); id != "" && c.clusterMemberIdentities()[id] {
+		return false
+	}
+	return true
 }
 
 // Copy orders accepted by Sync.CopyOrder.
@@ -568,6 +634,23 @@ func (c *Config) Validate() error {
 					return fmt.Errorf("sync %q: target_triggers cannot be enabled when target %q (%s) is also an active-active cluster member — that node serves live traffic and needs its triggers; leave it unset or set it to false", s.Name, ref, id)
 				}
 			}
+		}
+
+		// The regular check: an explicit true is refused where it cannot run (another
+		// engine, or a target that is an active-active member); unset is simply off there.
+		if ce := s.Check.Enabled; ce != nil && *ce {
+			if src.Engine != "postgres" && src.Engine != "mysql" {
+				return fmt.Errorf("sync %q: check is only supported for postgres and mysql syncs (this one is %q)", s.Name, src.Engine)
+			}
+			members := c.clusterMemberIdentities()
+			for _, ref := range s.Targets {
+				if id := connIdentity(c.Targets[ref]); id != "" && members[id] {
+					return fmt.Errorf("sync %q: check cannot be enabled when target %q (%s) is also an active-active cluster member — its rows include its peers' data; leave it unset or set it to false", s.Name, ref, id)
+				}
+			}
+		}
+		if s.Check.Interval < 0 || s.Check.Pause < 0 || s.Check.ChunkRows < 0 {
+			return fmt.Errorf("sync %q: check.interval, check.pause and check.chunk_rows cannot be negative", s.Name)
 		}
 
 		// Skipping the initial copy relies on trigger capture (every change since capture

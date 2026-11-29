@@ -79,7 +79,9 @@ func (s *Syncer) monitorBacklogs(ctx context.Context) {
 			backlogs, err := s.publishBacklogsFrom(ctx, src)
 			if err == nil {
 				s.noteBacklogs(backlogs)
-				if allCaughtUp(backlogs, s.Replicable) {
+				caught := allCaughtUp(backlogs, s.Replicable)
+				s.noteLag(caught)
+				if caught {
 					s.noteCaughtUp()
 				}
 				s.measureDBSizesOn(ctx, src, sink)

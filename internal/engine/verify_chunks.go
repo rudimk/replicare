@@ -2,9 +2,17 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// ErrQueryTimeout marks a read the database itself stopped because it ran past its time
+// limit (Postgres statement_timeout, MySQL MAX_EXECUTION_TIME), with the connection still
+// usable. Verify reads wrap it (errors.Is) so a caller can try a smaller piece of work
+// instead of failing: a key range of very large rows can take longer than the limit
+// however few rows it covers (production: 1,000 rows of ~270 KB each, over 30s).
+var ErrQueryTimeout = errors.New("the query ran past its time limit")
 
 // ChunkVerifier is an optional Verifier extension: compare a table one key range at
 // a time instead of in one whole-table read. A whole-table fingerprint of a large

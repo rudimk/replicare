@@ -45,6 +45,23 @@ type Report struct {
 	// Checks is, per target, the tables waiting to be compared with the source (and
 	// repaired if they differ) once the sync has caught up.
 	Checks []CheckStatus `json:"pending_checks,omitempty"`
+	// Match is, per target, where the regular check of every table against the source
+	// stands (empty when it has not recorded anything).
+	Match []MatchStatus `json:"data_match,omitempty"`
+}
+
+// MatchStatus sums up one target's regular check: how many tables were last found
+// matching the source, when the least recently confirmed one was, and the tables that
+// are not confirmed with where each stands.
+type MatchStatus struct {
+	Target string `json:"target"`
+	// Recorded is how many tables the check has a result for; OK how many matched.
+	Recorded int `json:"recorded"`
+	OK       int `json:"ok"`
+	// OldestConfirmed is when the least recently confirmed table last matched.
+	OldestConfirmed time.Time `json:"oldest_confirmed,omitempty"`
+	// NotOK lists the tables whose last result was not a match: "table: state (detail)".
+	NotOK []string `json:"not_ok,omitempty"`
 }
 
 // IndexStatus counts one target's deferred indexes. Pending lists the ones not yet
@@ -239,6 +256,13 @@ func (r *Reporter) Report(ctx context.Context, sync string) (Report, error) {
 			rep.Triggers[i].Triggers = append(rep.Triggers[i].Triggers, st.Trigger.Table.String()+": "+st.Trigger.Name)
 		}
 	}
+	if ts, ok := r.reader.(state.TableCheckStore); ok {
+		recs, err := ts.ListTableChecks(ctx, sync)
+		if err != nil {
+			return Report{}, err
+		}
+		rep.Match = matchStatuses(recs)
+	}
 	if cs, ok := r.reader.(state.CheckStore); ok {
 		checks, err := cs.ListChecks(ctx, sync)
 		if err != nil {
@@ -257,6 +281,36 @@ func (r *Reporter) Report(ctx context.Context, sync string) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// matchStatuses sums up the regular check's records per target, in the store's order.
+func matchStatuses(recs []state.TableCheck) []MatchStatus {
+	var out []MatchStatus
+	at := map[string]int{}
+	for _, c := range recs {
+		tgt := string(c.Target)
+		i, ok := at[tgt]
+		if !ok {
+			i = len(out)
+			at[tgt] = i
+			out = append(out, MatchStatus{Target: tgt})
+		}
+		m := &out[i]
+		m.Recorded++
+		if c.Result == "ok" {
+			m.OK++
+		} else {
+			line := c.Table.String() + ": " + c.Result
+			if c.Detail != "" {
+				line += " (" + c.Detail + ")"
+			}
+			m.NotOK = append(m.NotOK, line)
+		}
+		if !c.ConfirmedAt.IsZero() && (m.OldestConfirmed.IsZero() || c.ConfirmedAt.Before(m.OldestConfirmed)) {
+			m.OldestConfirmed = c.ConfirmedAt
+		}
+	}
+	return out
 }
 
 // indexStatuses counts saved indexes per target, in the store's order.

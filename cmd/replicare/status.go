@@ -273,6 +273,11 @@ func renderReports(w io.Writer, reports []status.Report, live bool, now time.Tim
 				"switch them back on before the application writes there (pause the sync, or run `replicare triggers restore`)\n",
 				len(tr.Triggers), tr.Target)
 		}
+		for _, m := range rep.Match {
+			for _, line := range matchLines(m, len(rep.Tables), now) {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
+		}
 		for _, c := range rep.Checks {
 			fmt.Fprintf(w, "  WARNING: %d tables on %s are waiting to be checked against the source (%s); "+
 				"they're checked once the sync has caught up, and any row that differs is written again from the source "+
@@ -492,4 +497,22 @@ func skippedCount(tables []status.TableStatus) int {
 		}
 	}
 	return n
+}
+
+// matchLines says where the regular check of a target stands: how many tables were last
+// found matching the source and how long ago the least recent of them was confirmed,
+// then one line per table that is not confirmed. tables is how many the sync has.
+func matchLines(m status.MatchStatus, tables int, now time.Time) []string {
+	line := fmt.Sprintf("data match on %s: %d of %d tables match the source", m.Target, m.OK, max(tables, m.Recorded))
+	if !m.OldestConfirmed.IsZero() {
+		line += fmt.Sprintf(" (least recently confirmed %s ago)", now.Sub(m.OldestConfirmed).Round(time.Minute))
+	}
+	if left := tables - m.Recorded; left > 0 {
+		line += fmt.Sprintf("; %d not checked yet", left)
+	}
+	out := []string{line}
+	for _, n := range m.NotOK {
+		out = append(out, "  not confirmed: "+n)
+	}
+	return out
 }

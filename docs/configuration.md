@@ -191,6 +191,8 @@ syncs:
     skip_initial_copy:        # optional; Postgres and MySQL, off unless set true (see below)
       enabled: false
     copy_order: auto          # optional; Postgres, auto unless set (see below)
+    check:                    # optional; Postgres and MySQL, on unless set false (see below)
+      interval: 24h
     include: ["public.*"]     # selection globs (schema.table)
     exclude: ["*_audit"]      # excluded from the include set
     tuning: { ... }           # optional (see below)
@@ -387,6 +389,65 @@ A few more details:
 
 With Helm, it's set in the sync's entry under `config.syncs` in the chart's values, like any other
 sync setting.
+
+### Checking the data matches: `check`
+
+Lag and the catch-up ETA say changes are reaching the target. They can't say whether rows that
+were already wrong match: for example a row copied while something on the target rewrote it,
+then never changed on the source again. So once a sync has caught up, the daemon keeps comparing
+every table with the source, row by row, and repairs what differs. It's on by default for
+Postgres and MySQL syncs:
+
+```yaml
+syncs:
+  - name: app-to-warehouse
+    # ...
+    check:
+      enabled: true      # default; false turns it off
+      interval: 24h      # default; how long after a table's last comparison it's compared again
+      pause: 100ms       # default; the wait between key ranges
+      chunk_rows: 10000  # default; the most rows one key range covers
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | on | `false` turns the check off for this sync. |
+| `interval` | `24h` | How long after a table's last comparison it's compared again. |
+| `pause` | `100ms` | The wait between key ranges, to keep the load on both databases low. |
+| `chunk_rows` | `10000` | The most rows one key range covers. A range whose read runs past the 30-second limit is split in half by itself, down to one row, so this rarely needs changing. |
+
+It compares the same way as [`replicare verify`](cli.md#verify-config-options): one table and
+one key range at a time, on connections of its own, never the ones streaming uses. Rows that
+differ are looked up again after 30 seconds, so a row still on its way isn't counted. Every row
+found missing, extra or different is queued on the source as a change, so streaming writes it
+again from the source's current value(or deletes it from the target), and the table is compared
+again a minute later until it matches. Only a difference that doesn't shrink over 3 rounds in a
+row is logged at ERROR, as `check.drift`; that usually means the target refuses the rows, and the
+streaming logs say why.
+
+What it costs, and how it's kept small:
+
+- **It reads every table in full on both databases, once per `interval`.** On a large database
+  that's a lot of reading, which can push frequently used data out of memory for a while. So it
+  checks one table at a time, pauses between key ranges, keeps every query short, and only runs
+  while the target has caught up: whenever the oldest queued change is over a minute old, it
+  waits, so it never slows a catch-up.
+- **It opens one more connection to the source and one to the target** while it runs.
+- **Repairs add changes to the queue**: at most 10,000 rows per table per round.
+
+Where each table stands is kept in the state store, so a restart carries on with the table due
+first instead of starting again. Each table's result is on the
+[dashboard](grafana-dashboard.md#data-match) and in [`replicare status`](cli.md#status-config---json---sync-name---no-live---watch-dur).
+
+It's left off, or refused if set to `true`, in two cases:
+
+- **A target that's also a member of an active-active cluster.** Its rows include its peers' data,
+  so repairing them from this source would overwrite it.
+- **A table another sync or cluster in the same config also writes to on the same target
+  database.** Rows the other one wrote would look extra, and repairing them would delete them. The
+  check skips those tables and says so in a `check.failed` event at start-up.
+
+It's for Postgres and MySQL syncs; on a Redis sync it's off, and `true` is refused.
 
 ### Pausing a sync: `enabled`
 

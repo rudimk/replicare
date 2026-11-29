@@ -713,6 +713,30 @@ v7): the first start that holds a target's triggers back (`replicare_state.trigg
 in an ordinary session (`pipeline.planTriggerChecks`). The check is wired on every one-way sync;
 `skip_initial_copy.verify: false` only drops skipped tables from it.
 
+**The regular check (decision, 0.10.0, from production; PG + MySQL, on by default, `check:`).**
+Lag/ETA prove streaming is current, not that rows already wrong match. So once a target has
+caught up, `Syncer.startRegularCheck` (`pipeline/regular_check.go`) compares **every** table with
+the source (same `Syncer.SkipCheck` path = chunked verify on own connections), one table at a
+time, each `check.interval` (24h) after its last comparison, and repairs like the one-time check
+(requeue → re-compare after `repairWait`; ERROR `check.drift` only when 3 rounds don't shrink it).
+Progress per (sync, target, table) in the state store (`replicare_state.table_checks`, v9: result,
+rows_different, checked_at, confirmed_at, due_at), so a restart carries on (never-checked first,
+then soonest due). Paced: `Syncer.checkMu` serialises it with the one-time check (which keeps its
+tables via `oneTimeCheck` until each matches), it waits while `lagOK` is false (oldest queued
+change ≥ 1 min, set by monitor/pass), and verify's pause. **Off on a mesh-member target** (explicit
+true refused) and on Redis; **both checks skip tables another job in the config writes to on the
+same target DB** (`daemon.sharedTargetTables`, `Syncer.CheckShared`: their rows look extra →
+repair would delete them). Metrics `replicare_table_check_info{state}` (one series per table),
+`_last_ok_timestamp_seconds`, `_rows_different`, `replicare_check_rows_requeued_total`,
+`replicare_check_ranges_narrowed_total`; event `check.round_done`; dashboard "Data match" row;
+`status` `data match` line (state store only).
+**Verify splits a slow range (0.10.0):** a read stopped by the server's time limit is marked
+`engine.ErrQueryTimeout` (PG 57014 in `withQueryLimit`; MySQL 3024 via `timed`, whose
+`MAX_EXECUTION_TIME` now ends max(2s, 10%) before the deadline), and `live.verifyChunked` retries
+the range at half the rows (down to 1; grows back ×2 after a range under ¼ of the limit); the
+re-check by key halves its batch the same way. Only a single row over the limit fails the table
+(production: `backtest.runs`, ~270 KB/row, 1,000 rows > 30s, never checked).
+
 **Pre-flight compatibility check (decision: block on incompatible, warn on risky).** At sync start,
 introspect and classify every source↔target column pair: **identical** / **safe-widening** (ok),
 **risky/lossy** (e.g. `int8→int4`, `varchar(50)→varchar(30)`, `timestamp→timestamptz`) → **warn**,
@@ -1169,6 +1193,7 @@ invasive.
 | Copy load path | **Empty-target direct COPY**, resume via **DELETE-range + re-COPY**; auto/opt-in **TEMP staging + upsert** when target non-empty. Never touch target constraints / PK / unique indexes. |
 | Deferred target indexes | **Postgres, on by default** (`defer_indexes`, per sync): plain target indexes are saved to the state store (+ logged in full) and dropped just before each table's copy, then rebuilt `CONCURRENTLY` one at a time (link columns first, then `ANALYZE`) on dedicated connections once the whole sync streams. Owned tables only; never on a mesh member; restart-safe; reseeds too; `replicare indexes restore` as the way out. See §4.1. |
 | Checks repair | The after-catch-up check (skip_initial_copy tables + tables copied while target triggers fired, marked on the first guarded start, state store v7) **queues every differing key on the source** (`engine.KeyRequeuer`) so streaming rewrites it, re-checks until it matches; ERROR only when 3 rounds don't shrink the difference. See §4.2. |
+| Regular check | **Every table compared with the source row by row, again and again, and repaired** (PG + MySQL, on by default, `check: {enabled, interval: 24h, pause, chunk_rows}`), once caught up and only while caught up, one table at a time on its own connections, progress in the state store (v9). Off on mesh-member targets; skips tables another job writes on the same target DB. Slow ranges split by themselves (`engine.ErrQueryTimeout`). Dashboard "Data match" row. See §4.2. |
 | Target triggers | **The target's own triggers never fire on replicare's writes** (Postgres, on by default, `target_triggers`): ordinary ones skipped via **replica mode on replicare's connections** where permitted and the target isn't also a capture source; the rest **switched off** with modes saved (state store v6) and switched back on when the sync is paused or by `replicare triggers restore`; not owned → refuse the start. Never on a mesh member; MySQL unchanged. See §4.2. |
 | Skip initial copy | **`skip_initial_copy` (opt-in, PG + MySQL):** tables not yet started are marked copied (`Skipped`, state store v5) and the sync streams from the capture queue; **after catch-up each is verified row by row** against the source, drift → ERROR + stays marked until reseed; restart-safe. Only correct if capture went on while target == source (documented cutover order). The one-way cycle check **ignores paused syncs**, so a sync and its reverse can share a config with one paused. See §4. |
 | Component copy order | **Parents-before-children, direct** within a component; chunks parallel per table; components parallel. |

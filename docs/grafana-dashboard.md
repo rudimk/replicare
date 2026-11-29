@@ -103,6 +103,21 @@ writes, and checking and repairing tables that may differ from the source:
 | Target triggers held back | `replicare_target_triggers`, by `how` | Skipped: the target's ordinary triggers, skipped for `replicare`'s writes by replica mode, with nothing changed on the target. Switched off: triggers `replicare` switched off while the sync runs, which must be back on before the application writes to the target(see [the target's own triggers](operations.md#the-targets-own-triggers)) |
 | Tables to check | `replicare_tables_to_check`, by `state` | Tables waiting to be compared with the source once the sync has caught up, and those being repaired. "Couldn't repair" turns red when a difference stopped shrinking; the `check.drift` log event says which table(see [tables copied while the triggers fired](operations.md#tables-copied-while-the-triggers-fired)) |
 
+### Data match
+
+This row shows the [regular check](configuration.md#checking-the-data-matches-check): every
+table compared with the source, row by row, once the target has caught up and again each
+`interval` after(24 hours by default). Lag says changes are reaching the target; this row says
+the rows themselves match.
+
+| Panel | Query | Reading |
+|---|---|---|
+| Tables matching the source | `replicare_table_check_info`, `state="ok"` | Tables last found identical to the source, out of all the tables the check has reached. Equal numbers, with nothing under "Tables not confirmed", means every table was confirmed |
+| Oldest confirmation | `time() - min(replicare_table_check_last_ok_timestamp_seconds)` | How long ago the least recently confirmed table last matched. With the default interval this stays under a day once every table has been checked |
+| Tables not confirmed | `replicare_table_check_info`, by `state` | Not checked yet: the check hasn't reached the table since it was turned on. Repairing: rows that differed are being written again, and the table is compared again a minute later. Differs(red): repairing didn't shrink the difference; the `check.drift` log event says which rows. Couldn't check(amber): the comparison itself failed, which isn't a difference; it's tried again every 5 minutes, and the `check.failed` event says why |
+| Tables not confirmed (which ones) | `replicare_table_check_info{state!="ok"}` | The tables behind the numbers above, with where each one stands |
+| Rows found different and written again | `replicare_check_rows_requeued_total`, per table | Rows the check queued to be written again, per hour. Small numbers now and then are rows that changed while being compared; a steady stream on one table means something keeps changing it on the target |
+
 ### Source & target
 
 The controller checks both endpoints, and emits their reachability along with two size

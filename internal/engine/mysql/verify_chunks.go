@@ -3,12 +3,15 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/big"
 	"math/rand"
 	"sort"
 	"strings"
 	"time"
+
+	driver "github.com/go-sql-driver/mysql"
 
 	"github.com/rudimk/replicare/internal/engine"
 )
@@ -68,7 +71,7 @@ func (s *Source) NextKey(ctx context.Context, t engine.TableRef, after engine.Ke
 	if err != nil {
 		return nil, err
 	}
-	return v.nextKey(ctx, t, after, n)
+	return timed(v.nextKey(ctx, t, after, n))
 }
 
 // NextKey implements engine.ChunkVerifier.
@@ -77,7 +80,7 @@ func (s *Sink) NextKey(ctx context.Context, t engine.TableRef, after engine.KeyV
 	if err != nil {
 		return nil, err
 	}
-	return v.nextKey(ctx, t, after, n)
+	return timed(v.nextKey(ctx, t, after, n))
 }
 
 // VerifyRange implements engine.ChunkVerifier.
@@ -86,7 +89,7 @@ func (s *Source) VerifyRange(ctx context.Context, t engine.TableRef, cols []stri
 	if err != nil {
 		return engine.Fingerprint{}, err
 	}
-	return v.verifyRange(ctx, t, cols, after, upTo)
+	return timed(v.verifyRange(ctx, t, cols, after, upTo))
 }
 
 // VerifyRange implements engine.ChunkVerifier.
@@ -95,7 +98,7 @@ func (s *Sink) VerifyRange(ctx context.Context, t engine.TableRef, cols []string
 	if err != nil {
 		return engine.Fingerprint{}, err
 	}
-	return v.verifyRange(ctx, t, cols, after, upTo)
+	return timed(v.verifyRange(ctx, t, cols, after, upTo))
 }
 
 // RangeRowHashes implements engine.ChunkVerifier.
@@ -104,7 +107,7 @@ func (s *Source) RangeRowHashes(ctx context.Context, t engine.TableRef, cols []s
 	if err != nil {
 		return nil, err
 	}
-	return v.rangeRowHashes(ctx, t, cols, after, upTo, limit)
+	return timed(v.rangeRowHashes(ctx, t, cols, after, upTo, limit))
 }
 
 // RangeRowHashes implements engine.ChunkVerifier.
@@ -113,7 +116,7 @@ func (s *Sink) RangeRowHashes(ctx context.Context, t engine.TableRef, cols []str
 	if err != nil {
 		return nil, err
 	}
-	return v.rangeRowHashes(ctx, t, cols, after, upTo, limit)
+	return timed(v.rangeRowHashes(ctx, t, cols, after, upTo, limit))
 }
 
 // RowHashes implements engine.ChunkVerifier.
@@ -122,7 +125,7 @@ func (s *Source) RowHashes(ctx context.Context, t engine.TableRef, cols []string
 	if err != nil {
 		return nil, err
 	}
-	return v.rowHashes(ctx, t, cols, keys)
+	return timed(v.rowHashes(ctx, t, cols, keys))
 }
 
 // RowHashes implements engine.ChunkVerifier.
@@ -131,7 +134,7 @@ func (s *Sink) RowHashes(ctx context.Context, t engine.TableRef, cols []string, 
 	if err != nil {
 		return nil, err
 	}
-	return v.rowHashes(ctx, t, cols, keys)
+	return timed(v.rowHashes(ctx, t, cols, keys))
 }
 
 // SampleKeys implements engine.ChunkVerifier.
@@ -140,7 +143,7 @@ func (s *Source) SampleKeys(ctx context.Context, t engine.TableRef, n int) ([]en
 	if err != nil {
 		return nil, err
 	}
-	return v.sampleKeys(ctx, t, n)
+	return timed(v.sampleKeys(ctx, t, n))
 }
 
 // SampleKeys implements engine.ChunkVerifier.
@@ -149,7 +152,7 @@ func (s *Sink) SampleKeys(ctx context.Context, t engine.TableRef, n int) ([]engi
 	if err != nil {
 		return nil, err
 	}
-	return v.sampleKeys(ctx, t, n)
+	return timed(v.sampleKeys(ctx, t, n))
 }
 
 // timeHint is a MAX_EXECUTION_TIME optimizer hint (5.7.8+; a plain comment before)
@@ -160,12 +163,35 @@ func timeHint(ctx context.Context) string {
 	if !ok {
 		return ""
 	}
-	ms := time.Until(dl).Milliseconds()
+	// A little before the caller's deadline, so the server stops the read and says so
+	// (error 3024) before the client gives up on it.
+	left := time.Until(dl)
+	ms := (left - max(queryLimitMargin, left/10)).Milliseconds()
 	if ms < 1 {
 		ms = 1
 	}
 	return fmt.Sprintf("/*+ MAX_EXECUTION_TIME(%d) */ ", ms)
 }
+
+// queryLimitMargin is how long before the caller's deadline a verify read is stopped by
+// the server, enough for its answer to come back over the network.
+const queryLimitMargin = 2 * time.Second
+
+// timed marks a read the server stopped for running past MAX_EXECUTION_TIME (error 3024)
+// as engine.ErrQueryTimeout, so the caller can retry a smaller range.
+func timed[T any](v T, err error) (T, error) {
+	var myErr *driver.MySQLError
+	if errors.As(err, &myErr) && myErr.Number == 3024 {
+		err = fmt.Errorf("%w (it ran past the time limit for one query)%w", err, timeoutMark{})
+	}
+	return v, err
+}
+
+// timeoutMark makes a wrapped error match engine.ErrQueryTimeout without adding text.
+type timeoutMark struct{}
+
+func (timeoutMark) Error() string        { return "" }
+func (timeoutMark) Is(target error) bool { return target == engine.ErrQueryTimeout }
 
 func (v verifyDB) keyList(alias string) string {
 	parts := make([]string, len(v.key))

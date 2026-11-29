@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rudimk/replicare/internal/config"
 	"github.com/rudimk/replicare/internal/engine"
 	"github.com/rudimk/replicare/internal/observability/live"
 	"github.com/rudimk/replicare/internal/pipeline"
@@ -32,13 +33,21 @@ var checkRepairWait time.Duration
 // automatic check) against the source for one
 // target: the same row-by-row comparison as `replicare verify`, on connections of its
 // own, limited to the given tables and this target.
-func (d *Daemon) skipCheck(syncName, targetName string) func(context.Context, []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
+func (d *Daemon) skipCheck(sync *config.Sync, targetName string) func(context.Context, []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
+	syncName := sync.Name
 	return func(ctx context.Context, tables []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
 		names := make([]string, len(tables))
 		for i, t := range tables {
 			names[i] = t.String()
 		}
 		opts := skipCheckOptions
+		// The sync's check: pacing, where a test has not set its own.
+		if opts.ChunkRows == 0 {
+			opts.ChunkRows = sync.Check.ChunkRows
+		}
+		if opts.Pause == 0 {
+			opts.Pause = sync.CheckPause()
+		}
 		opts.CollectKeys = true // a difference is repaired by sending these rows again
 		opts.Tables = names
 		opts.Targets = []string{targetName}
@@ -72,12 +81,12 @@ func skipCheckResults(rep live.VerifyReport, targetName string, tables []engine.
 		case !ok:
 			out = append(out, pipeline.SkipCheckResult{Table: t, Failed: true, Detail: "not compared"})
 		case vt.Status == "error":
-			out = append(out, pipeline.SkipCheckResult{Table: t, Failed: true, Detail: vt.Error})
+			out = append(out, pipeline.SkipCheckResult{Table: t, Failed: true, Detail: vt.Error, Narrowed: vt.Narrowed})
 		case vt.Converged && vt.Mode != "sampled":
-			out = append(out, pipeline.SkipCheckResult{Table: t, Match: true})
+			out = append(out, pipeline.SkipCheckResult{Table: t, Match: true, Narrowed: vt.Narrowed})
 		default:
 			out = append(out, pipeline.SkipCheckResult{Table: t, Detail: driftDetail(vt),
-				Keys: vt.Differing, Differing: vt.Missing + vt.Extra + vt.Different, Partial: vt.Truncated})
+				Keys: vt.Differing, Differing: vt.Missing + vt.Extra + vt.Different, Partial: vt.Truncated, Narrowed: vt.Narrowed})
 		}
 	}
 	return out, nil

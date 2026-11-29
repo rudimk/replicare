@@ -233,12 +233,19 @@ func withQueryLimit(ctx context.Context, conn *pgx.Conn, fn func(q pgQuerier) er
 	}
 	if err := fn(tx); err != nil {
 		if isQueryCanceled(err) {
-			return fmt.Errorf("%w (it ran past the %s limit for one query; the connection is still usable)", err, left.Round(time.Second))
+			return fmt.Errorf("%w (it ran past the %s limit for one query; the connection is still usable)%w", err, left.Round(time.Second), timeoutMark{})
 		}
 		return err
 	}
 	return nil
 }
+
+// timeoutMark makes a wrapped error match engine.ErrQueryTimeout (errors.Is) without
+// adding its text to the message, which already says what happened.
+type timeoutMark struct{}
+
+func (timeoutMark) Error() string        { return "" }
+func (timeoutMark) Is(target error) bool { return target == engine.ErrQueryTimeout }
 
 // isQueryCanceled reports a statement the server cancelled (57014: statement_timeout).
 func isQueryCanceled(err error) bool {

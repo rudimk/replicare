@@ -57,8 +57,21 @@ func (d *Daemon) buildSyncer(ctx context.Context, sync *config.Sync, targetName 
 	syncer.VerifySkipped = sync.VerifiesSkippedCopy()
 	// The check also covers tables waiting for an automatic check (copied while the
 	// target's own triggers fired), so it is wired whatever skip_initial_copy says.
-	syncer.SkipCheck = d.skipCheck(sync.Name, targetName)
+	syncer.SkipCheck = d.skipCheck(sync, targetName)
 	syncer.CheckRepairWait = checkRepairWait
+	// The regular check of every table (on by default for Postgres and MySQL; never on a
+	// target that is an active-active member).
+	syncer.RegularCheck = d.cfg.ChecksRegularly(sync, targetName)
+	syncer.CheckInterval = sync.CheckInterval()
+	// Neither check touches a table another job in the config also writes to on this
+	// target: its rows would look extra here, and repairing them would delete them.
+	if shared, err := d.sharedTargetTables(ctx, syncer.Sink, tgtEp, sync.Name, targetName); err != nil {
+		syncer.RegularCheck = false
+		d.log.Warn("regular check off for this start: could not work out which target tables other jobs write to",
+			"sync", sync.Name, "target", targetName, "error", err)
+	} else {
+		syncer.CheckShared = shared
+	}
 	syncer.OpenSink = func(ctx context.Context) (engine.Sink, error) {
 		eng, err := engine.Get(tgtEp.Engine)
 		if err != nil {

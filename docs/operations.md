@@ -590,6 +590,10 @@ key range at a time with a pause in between, so on a large database it takes a w
 carries on meanwhile. A new sync whose first copy runs with the triggers held back has nothing to
 check.
 
+The [regular check](configuration.md#checking-the-data-matches-check), on by default, then keeps
+comparing every table on its own interval. It leaves these marked tables to this check until each
+one has matched, so the two never compare the same table at once.
+
 ### Switching them back on
 
 Before the application writes to the target, every trigger `replicare` switched off must be back
@@ -925,6 +929,11 @@ table exactly.
 | `replicare_delta_purge_seconds` | gauge | `sync`, `table` | How long the table's last purge on the source took, in seconds. It should stay well under a second; each purge statement gives up after 30 seconds and is retried on the next pass. |
 | `replicare_track_leftovers_removed_total` | counter | `sync`, `target`, `table` | Track rows left behind by versions before 0.7.0 that the background clean-up has removed. It only moves while a table still has leftovers. |
 | `replicare_tables_to_check` | gauge | `sync`, `target`, `state` | Tables waiting to be checked against the source and repaired if they differ(for example, copied while the target's own triggers fired), by where they stand: `pending`, `repairing`, `ok` or `drift`. See [the target's own triggers](#tables-copied-while-the-triggers-fired). |
+| `replicare_table_check_info` | gauge | `sync`, `target`, `table`, `state` | Where the [regular check](configuration.md#checking-the-data-matches-check) of each table stands: 1 on its current state, `not_checked`, `ok`, `repairing`, `differs` or `failed`. One series per table. |
+| `replicare_table_check_last_ok_timestamp_seconds` | gauge | `sync`, `target`, `table` | When the regular check last found the table matching the source(Unix seconds). Absent until it first does. |
+| `replicare_table_check_rows_different` | gauge | `sync`, `target`, `table` | Rows that differed from the source at the table's last comparison(0 when it matched). |
+| `replicare_check_rows_requeued_total` | counter | `sync`, `target`, `table` | Rows the regular check found different and queued on the source to be written again. |
+| `replicare_check_ranges_narrowed_total` | counter | `sync`, `target`, `table` | Key ranges the check tried again at half the size because a read ran past the time limit(very large rows). |
 | `replicare_copy_skipped_tables` | gauge | `sync`, `target`, `check` | Tables marked copied without being copied(`skip_initial_copy`), by where their check against the source stands: `pending`, `ok`, `drift`, or `off` when the check is turned off. Unset when no table skipped its copy. |
 | `replicare_sync_tables` | gauge | `sync`, `target` | How many tables the sync replicates: those its selection matches that have a primary key or unique key. `0` means it replicates nothing, which is also logged at ERROR with the reason. |
 | `replicare_sync_start_failed` | gauge | `sync`, `target` | `1` while the sync isn't running because its last attempt failed, while starting up or while streaming, and is waiting to be tried again; `0` as soon as the next attempt starts, including while that attempt is still on its initial copy. |

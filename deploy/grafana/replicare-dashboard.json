@@ -1298,13 +1298,425 @@
     },
     {
       "type": "row",
-      "title": "Source",
+      "title": "Data match (regular check)",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 31
+      },
+      "id": 52,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Tables matching the source",
+      "description": "Tables the regular check last found identical to the source, row by row, out of every table it checks. Each table is compared again a set time after its last comparison (check.interval, 24 hours by default), and only while the target has caught up. Lag says changes are reaching the target; this says the rows themselves match.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 32
+      },
+      "id": 53,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state=\"ok\"} == 1)) or vector(0)",
+          "legendFormat": "Matching",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count(replicare_table_check_info{sync=~\"$sync\", target=~\"$target\"} == 1) or vector(0)",
+          "legendFormat": "Tables checked",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Oldest confirmation",
+      "description": "How long ago the least recently confirmed table last matched the source. With the default 24-hour interval this stays under a day once every table has been checked; much more means the check is behind (the target is often behind, or a table keeps failing to compare). Tables never checked yet are counted under Not checked yet.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 32
+      },
+      "id": 54,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "None confirmed yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "time() - min(replicare_table_check_last_ok_timestamp_seconds{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "oldest",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Tables not confirmed",
+      "description": "Not checked yet: the check has not reached the table since it was turned on (it starts once the target has caught up). Repairing: rows that differed were queued on the source and are being written again; the table is compared again a minute later. Differs (red): the difference did not shrink after three rounds of repairs; the check.drift log event says which rows and the streaming logs why. Couldn't check (amber): the comparison itself failed (not a difference); it is tried again every 5 minutes and the check.failed event says why.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "id": 55,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Differs"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Couldn't check"
+            },
+            "properties": [
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state=\"not_checked\"} == 1)) or vector(0)",
+          "legendFormat": "Not checked yet",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state=\"repairing\"} == 1)) or vector(0)",
+          "legendFormat": "Repairing",
+          "range": true,
+          "instant": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state=\"differs\"} == 1)) or vector(0)",
+          "legendFormat": "Differs",
+          "range": true,
+          "instant": false,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "count((replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state=\"failed\"} == 1)) or vector(0)",
+          "legendFormat": "Couldn't check",
+          "range": true,
+          "instant": false,
+          "refId": "D"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Tables not confirmed (which ones)",
+      "description": "Every table whose last comparison did not find it matching the source, with where it stands. Empty means every checked table matches.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 37
+      },
+      "id": 56,
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state!=\"ok\"} == 1",
+          "legendFormat": "",
+          "range": false,
+          "instant": true,
+          "refId": "A",
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value": true,
+              "__name__": true,
+              "instance": true,
+              "job": true
+            },
+            "renameByName": {
+              "sync": "Sync",
+              "target": "Target",
+              "table": "Table",
+              "state": "State"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Rows found different and written again",
+      "description": "Rows the regular check found different from the source and queued to be written again, per table (per hour). Occasional small numbers are rows that changed while being compared and are harmless; a steady stream on one table means something keeps changing that table on the target.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 37
+      },
+      "id": 57,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (table) (increase(replicare_check_rows_requeued_total{sync=~\"$sync\", target=~\"$target\"}[1h])) > 0",
+          "legendFormat": "{{table}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Source",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 45
       },
       "id": 1,
       "panels": []
@@ -1321,7 +1733,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 32
+        "y": 46
       },
       "id": 2,
       "fieldConfig": {
@@ -1409,7 +1821,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 32
+        "y": 46
       },
       "id": 3,
       "fieldConfig": {
@@ -1471,7 +1883,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 32
+        "y": 46
       },
       "id": 4,
       "fieldConfig": {
@@ -1533,7 +1945,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 36
+        "y": 50
       },
       "id": 5,
       "fieldConfig": {
@@ -1602,7 +2014,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 44
+        "y": 58
       },
       "id": 6,
       "panels": []
@@ -1619,7 +2031,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 45
+        "y": 59
       },
       "id": 7,
       "fieldConfig": {
@@ -1707,7 +2119,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 45
+        "y": 59
       },
       "id": 8,
       "fieldConfig": {
@@ -1769,7 +2181,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 45
+        "y": 59
       },
       "id": 9,
       "fieldConfig": {
@@ -1831,7 +2243,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 49
+        "y": 63
       },
       "id": 10,
       "fieldConfig": {
@@ -1900,7 +2312,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 71
       },
       "id": 11,
       "panels": []
@@ -1917,7 +2329,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 58
+        "y": 72
       },
       "id": 12,
       "fieldConfig": {
@@ -1978,7 +2390,7 @@
     {
       "type": "stat",
       "title": "Catch-up ETA",
-      "description": "How long until the target has applied every waiting change, worked out by replicare from the backlog and how fast it has shrunk over the last 10 minutes. 'Caught up' means nothing has been waiting longer than a minute. 'Not catching up' means the backlog is flat or growing, or the target is unreachable.",
+      "description": "How long until the target has applied every waiting change, worked out by replicare from the backlog and how fast it has shrunk over the last 30 minutes. 'Caught up' means nothing has been waiting longer than a minute. 'Not catching up' means the backlog is flat or growing, or the target is unreachable.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1987,7 +2399,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 58
+        "y": 72
       },
       "id": 13,
       "fieldConfig": {
@@ -2068,7 +2480,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 58
+        "y": 72
       },
       "id": 14,
       "fieldConfig": {
@@ -2139,7 +2551,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 66
+        "y": 80
       },
       "id": 15,
       "fieldConfig": {
@@ -2203,7 +2615,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 66
+        "y": 80
       },
       "id": 16,
       "fieldConfig": {
@@ -2260,7 +2672,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 74
+        "y": 88
       },
       "id": 17,
       "panels": []
@@ -2277,7 +2689,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 75
+        "y": 89
       },
       "id": 18,
       "fieldConfig": {
@@ -2341,7 +2753,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 75
+        "y": 89
       },
       "id": 19,
       "fieldConfig": {
@@ -2401,7 +2813,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 83
+        "y": 97
       },
       "id": 20,
       "panels": []
@@ -2418,7 +2830,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 84
+        "y": 98
       },
       "id": 21,
       "fieldConfig": {
@@ -2482,7 +2894,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 84
+        "y": 98
       },
       "id": 22,
       "fieldConfig": {
@@ -2546,7 +2958,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 92
+        "y": 106
       },
       "id": 23,
       "fieldConfig": {
@@ -2606,7 +3018,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 100
+        "y": 114
       },
       "id": 27,
       "panels": []
@@ -2623,7 +3035,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 101
+        "y": 115
       },
       "id": 28,
       "fieldConfig": {
@@ -2684,7 +3096,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 101
+        "y": 115
       },
       "id": 29,
       "fieldConfig": {
@@ -2741,7 +3153,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 109
+        "y": 123
       },
       "id": 30,
       "panels": []
@@ -2758,7 +3170,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 110
+        "y": 124
       },
       "id": 31,
       "fieldConfig": {
@@ -2819,7 +3231,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 110
+        "y": 124
       },
       "id": 32,
       "fieldConfig": {
@@ -2880,7 +3292,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 110
+        "y": 124
       },
       "id": 33,
       "fieldConfig": {
@@ -2946,7 +3358,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 118
+        "y": 132
       },
       "id": 45,
       "fieldConfig": {
@@ -3007,7 +3419,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 118
+        "y": 132
       },
       "id": 46,
       "fieldConfig": {

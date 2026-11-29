@@ -184,6 +184,36 @@ type CheckStore interface {
 	ClearCheck(ctx context.Context, sync string, target engine.TargetID, table engine.TableRef) error
 }
 
+// TableCheck is where the regular check of one table against the source stands: its last
+// result, when it last matched, and when it is next due. Restart-safe: a restart carries
+// on with the table that is due first instead of starting the round again.
+type TableCheck struct {
+	Target engine.TargetID
+	Table  engine.TableRef
+	// Result is "ok" (matches the source), "differs" (does not, and repairing it did not
+	// help), "repairing" (rows that differed were queued to be written again), or
+	// "failed" (the comparison could not run; not a difference).
+	Result string
+	// RowsDifferent is how many rows differed at the last comparison (0 when ok).
+	RowsDifferent int
+	// Detail says how it differs, or why it could not be compared.
+	Detail string
+	// CheckedAt is when the last comparison ended; ConfirmedAt when the table last
+	// matched (zero: never); DueAt when it is compared next.
+	CheckedAt   time.Time
+	ConfirmedAt time.Time
+	DueAt       time.Time
+}
+
+// TableCheckStore is the optional StateStore capability behind the regular check. The
+// Postgres backend implements it.
+type TableCheckStore interface {
+	// SaveTableCheck records a table's check (replacing the earlier record).
+	SaveTableCheck(ctx context.Context, sync string, c TableCheck) error
+	// ListTableChecks returns every table check of a sync, all targets.
+	ListTableChecks(ctx context.Context, sync string) ([]TableCheck, error)
+}
+
 // StateStore persists daemon state and provides single-active ownership. The
 // Postgres implementation lands in M2; this is the contract.
 type StateStore interface {
