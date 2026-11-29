@@ -1074,9 +1074,16 @@ drift. On a large database, `--sample <n>` checks a few random ranges per table 
 and `--table` limits a full check to the tables that matter most; see
 [Load on the source](cli.md#load-on-the-source). Redis is compared in one pass. The fingerprint is by value content, including for Redis, where it hashes each key's type and
 canonical logical value(not just which keys exist), so a changed value on an existing key is
-caught, not only missing / extra keys. A paused sync(`enabled: false`) is tagged `[PAUSED]` in the
-output, since convergence of a static source and target says nothing about whether the pipeline is
-running.
+caught, not only missing / extra keys. Both commands skip a paused sync(`enabled: false`): it isn't
+running, so reading it costs time and load for nothing. A note on stderr names the syncs left out,
+and `--sync <name>` reads a paused one on purpose, tagged `[PAUSED]` in the output, since
+convergence of a static source and target says nothing about whether the pipeline is running.
+
+`verify` prints each table's result on stderr as it finishes. Stopping it(Ctrl-C) ends it at once:
+the tables finished so far are listed, the run is marked `INTERRUPTED` rather than diverged, and it
+exits with `130`. Each read in either command has its own time limit, and there's none on the run
+as a whole, so a large database takes as long as it needs; a table whose read runs past its limit
+reports that, and the rest carry on.
 
 > ⚠️ Redis TTL is excluded from the fingerprint; it's replicated as a relative value, so the exact
 > time remaining differs by design. Stream consumer groups / PEL aren't deep-verified yet either.

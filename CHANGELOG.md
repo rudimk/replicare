@@ -4,6 +4,25 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.7]
+
+- **`replicare status` and `replicare verify` skip paused syncs.** A paused sync isn't running, so
+  reading it cost time and load on its databases for nothing. A note names the syncs left out;
+  `--sync <name>` still reads a paused one on purpose.
+- **Fixed: `replicare status` failed with `context deadline exceeded` on a large database.** It
+  read every sync under one 30-second limit for the whole command, so the first sync's live reads
+  (820 tables, one of 32 GB) used all of it, and the next sync's state could not be read, which
+  stopped the command. Each read now has its own limit and the command as a whole has none. A sync
+  whose state can't be read shows its own error, and the others are still reported.
+- **Fixed: `replicare capture install` and `capture remove` stopped part-way on a large schema.**
+  The whole install ran under one 30-second limit; 820 tables take minutes. Now only connecting and
+  reading the table list are limited; each table already waits at most a couple of seconds for a
+  lock, retries, then fails loud.
+- **`replicare verify` stops cleanly on Ctrl-C and shows results as it goes.** Stopping it used to
+  try to reconnect on the stopped command and report every table and sync after it as failing or
+  diverged. Now it stops at once, lists the tables finished, marks the run interrupted and exits
+  with `130`. Each table's result is printed on stderr as it finishes.
+
 ## [0.8.6]
 
 - **Fixed: the backlog of a long queue could read far too low, then jump.** For a queue of 100,000

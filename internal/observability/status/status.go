@@ -32,6 +32,9 @@ type Report struct {
 	Events      []EventView   `json:"recent_events"`
 	GeneratedAt time.Time     `json:"generated_at"`
 	LiveError   string        `json:"live_error,omitempty"`
+	// Error is set when the sync's state could not be read from the state store; the
+	// report then holds only what the live reads found.
+	Error string `json:"error,omitempty"`
 	// Indexes is, per target, the plain indexes taken down for the initial copy and
 	// how many are built again (empty when none were taken down).
 	Indexes []IndexStatus `json:"deferred_indexes,omitempty"`
