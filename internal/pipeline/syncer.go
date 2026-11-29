@@ -173,6 +173,8 @@ type Syncer struct {
 	// checkProg is where the comparison running now has got (check_progress.go).
 	checkProgMu sync.Mutex
 	checkProg   checkProgress
+	// round is what the regular check is doing now, for its once-a-minute summary.
+	round roundState
 
 	// progress accumulates streaming passes for the minute-by-minute progress line.
 	progress streamProgress

@@ -435,8 +435,11 @@ What it costs, and how it's kept small:
 - **It opens one more connection to the source and one to the target** while it runs.
 - **Repairs add changes to the queue**: at most 10,000 rows per table per round.
 
-While a table is being compared, a `check.progress` line is logged once a minute with the table
-and the rows compared so far, and the dashboard's "Checking now" panel shows the same live, so a
+While the check is working, a `check.summary` line is logged once a minute: how many tables match
+the source, how many are left, and which table it is comparing now(or that it is paused because the
+target is behind). Once every table is checked and nothing is due, one line says so, with when the
+next table is due. While a single table is being compared, a `check.progress` line is logged once a
+minute with the table and the rows compared so far, and the dashboard's "Checking now" panel shows the same live, so a
 large table that takes most of an hour is visibly moving. Where each table stands is kept in the
 state store, so a restart carries on with the table due first instead of starting again. Each table's result is on the
 [dashboard](grafana-dashboard.md#data-match) and in [`replicare status`](cli.md#status-config---json---sync-name---no-live---watch-dur).
