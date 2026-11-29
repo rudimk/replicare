@@ -4,6 +4,15 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.3]
+
+- **Fixed: a table being repaired waited behind every table not yet checked.** After rows of a table
+  were found different and queued to be written again, its next comparison(due a minute later)
+  queued behind every table the check hadn't reached yet, which on a first round of hundreds of
+  tables meant hours, so "being repaired" stayed on the dashboard and in `status` long after the
+  rows were rewritten. A table being repaired, or one whose comparison couldn't run(tried again
+  after 5 minutes), now goes ahead of the rest as soon as its wait is over.
+
 ## [0.10.2]
 
 - **The regular check now says what it's doing, once a minute.** Most tables compare in seconds, so
