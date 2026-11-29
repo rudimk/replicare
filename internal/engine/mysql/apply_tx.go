@@ -34,6 +34,9 @@ type mysqlApplyTx struct {
 	staging    map[engine.TableRef]applyStg
 	nextStg    int
 	committed  bool
+	// observe is the max incoming version this transaction applied (cluster mode
+	// only); Commit raises the node's HLC floor to it just before COMMIT.
+	observe *hlcVersion
 }
 
 type applyStg struct {
@@ -210,6 +213,11 @@ func (t *mysqlApplyTx) Commit(ctx context.Context) error {
 			_ = t.closeConn(ctx)
 			return err // rolled back — nothing committed/visible
 		}
+	}
+	if err := t.observeOnCommit(ctx); err != nil {
+		_ = t.tx.Rollback()
+		_ = t.closeConn(ctx)
+		return err
 	}
 	if err := t.tx.Commit(); err != nil {
 		_ = t.closeConn(ctx)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rudimk/replicare/internal/engine"
@@ -25,9 +26,13 @@ import (
 //   - DeleteAbsent (phase 2, deletes child->parent): apply TOMBSTONE winners — delete
 //     the user row and record the tombstone (deleted=true) in the register.
 //
-// Both phases advance the target HLC past the max version seen (hlc_observe), so a
-// subsequent local write is ordered after everything applied — the HLC receive step
-// that makes LWW skew-tolerant. Deletes are explicit tombstone rows (not "absent from
+// Both phases note the max version they staged, and Commit raises the target's HLC
+// floor to it (hlc_observe) as the transaction's last statement, so a subsequent local
+// write is ordered after everything applied — the HLC receive step that makes LWW
+// skew-tolerant. Raising it last means the hlc_state row lock (taken only when the
+// floor actually moves) is held for no statement but COMMIT: an apply transaction
+// holding it never waits on anything, so two apply transactions into one node cannot
+// deadlock on it. Deletes are explicit tombstone rows (not "absent from
 // staging"), so DeleteAbsent ignores the passed dirtyKeys here.
 
 // stageUpsertCluster is the cluster (multi-master) StageUpsert: it stages the
@@ -86,8 +91,8 @@ func (tx *pgApplyTx) stageUpsertCluster(ctx context.Context, t engine.TableRef, 
 	if _, err := conn.Exec(ctx, clusterRegisterUpsertSQL(t, stg, keyCols, false)); err != nil {
 		return fmt.Errorf("postgres: cluster apply: register %s: %w", t, err)
 	}
-	if _, err := conn.Exec(ctx, clusterObserveSQL(stg)); err != nil {
-		return fmt.Errorf("postgres: cluster apply: advance clock %s: %w", t, err)
+	if err := tx.noteMaxVersion(ctx, stg); err != nil {
+		return fmt.Errorf("postgres: cluster apply: read max version %s: %w", t, err)
 	}
 	tx.staging[t] = stagingInfo{name: stg, keyCols: keyCols}
 	return nil
@@ -110,8 +115,50 @@ func (tx *pgApplyTx) deleteTombstonesCluster(ctx context.Context, t engine.Table
 	if _, err := conn.Exec(ctx, clusterRegisterUpsertSQL(t, info.name, info.keyCols, true)); err != nil {
 		return fmt.Errorf("postgres: cluster apply: tombstone register %s: %w", t, err)
 	}
-	if _, err := conn.Exec(ctx, clusterObserveSQL(info.name)); err != nil {
-		return fmt.Errorf("postgres: cluster apply: advance clock %s: %w", t, err)
+	if err := tx.noteMaxVersion(ctx, info.name); err != nil {
+		return fmt.Errorf("postgres: cluster apply: read max version %s: %w", t, err)
+	}
+	return nil
+}
+
+// hlcVersion is an HLC (physical, logical) pair.
+type hlcVersion struct {
+	phys int64
+	log  int32
+}
+
+func (v hlcVersion) greater(o hlcVersion) bool {
+	if v.phys != o.phys {
+		return v.phys > o.phys
+	}
+	return v.log > o.log
+}
+
+// noteMaxVersion records the max version in a staging table, for Commit to raise the
+// HLC floor to. A no-op when the staging is empty.
+func (tx *pgApplyTx) noteMaxVersion(ctx context.Context, stg string) error {
+	var v hlcVersion
+	err := tx.sink.conn.QueryRow(ctx, clusterMaxVersionSQL(stg)).Scan(&v.phys, &v.log)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if tx.observe == nil || v.greater(*tx.observe) {
+		tx.observe = &v
+	}
+	return nil
+}
+
+// observeOnCommit raises the HLC floor to the max version this transaction applied.
+// Commit runs it just before COMMIT; a no-op when nothing was staged.
+func (tx *pgApplyTx) observeOnCommit(ctx context.Context) error {
+	if tx.observe == nil {
+		return nil
+	}
+	if _, err := tx.sink.conn.Exec(ctx, "SELECT replicare.hlc_observe($1, $2)", tx.observe.phys, tx.observe.log); err != nil {
+		return fmt.Errorf("postgres: cluster apply: advance clock: %w", err)
 	}
 	return nil
 }
@@ -127,7 +174,7 @@ func (tx *pgApplyTx) ensureTargetMesh(ctx context.Context, t engine.TableRef, ke
 	if tx.sink.meshReady[t] || (tx.ensured != nil && tx.ensured[t]) {
 		return nil
 	}
-	stmts := []string{hlcStateDDL, hlcTickFnDDL, hlcObserveFnDDL, hlcSeedDDL(tx.sink.nodeID), registerTableDDL(t, keyCols)}
+	stmts := append(append([]string{hlcStateDDL}, meshFunctionDDL...), hlcSeedDDL(tx.sink.nodeID), registerTableDDL(t, keyCols))
 	for _, stmt := range stmts {
 		if _, err := tx.sink.conn.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("postgres: cluster apply: ensure target mesh for %s: %w", t, classifyMeshNotReady(err))
@@ -244,11 +291,10 @@ func clusterTombstoneDeleteSQL(t engine.TableRef, stg string, keyCols []captureC
 		meshVersionGreater("s", "r"), meshKeyJoin("u", "s", keyCols))
 }
 
-// clusterObserveSQL advances the target HLC past the max version in the staging (the
-// HLC receive step), so a subsequent local write is ordered after everything applied.
-// A no-op when the staging is empty (the SELECT returns no row).
-func clusterObserveSQL(stg string) string {
+// clusterMaxVersionSQL reads the max (phys, log) version in a staging table. No row
+// when the staging is empty.
+func clusterMaxVersionSQL(stg string) string {
 	return fmt.Sprintf(
-		"SELECT replicare.hlc_observe(rc_hlc_phys, rc_hlc_log) FROM %s ORDER BY rc_hlc_phys DESC, rc_hlc_log DESC LIMIT 1",
+		"SELECT rc_hlc_phys, rc_hlc_log FROM %s ORDER BY rc_hlc_phys DESC, rc_hlc_log DESC LIMIT 1",
 		quoteIdentifier(stg))
 }
