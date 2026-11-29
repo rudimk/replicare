@@ -583,7 +583,8 @@ compared again a minute later, and so on until it matches; each round is logged 
 `check.repairing`. Only a difference that stops shrinking over 3 rounds in a row is logged at ERROR
 as `check.drift`; that usually means the target refuses the rows, and the streaming logs say why.
 
-While any tables are waiting, `replicare status` shows a warning for each target, and the
+While a table is being compared, a `check.progress` line is logged once a minute with how many of
+its rows have been compared so far. While any tables are waiting, `replicare status` shows a warning for each target, and the
 `replicare_tables_to_check` metric counts them by where they stand. A restart carries on with the
 ones that haven't matched yet. The check reads every row of every marked table on both sides, one
 key range at a time with a pause in between, so on a large database it takes a while, and streaming
@@ -933,6 +934,7 @@ table exactly.
 | `replicare_table_check_last_ok_timestamp_seconds` | gauge | `sync`, `target`, `table` | When the regular check last found the table matching the source(Unix seconds). Absent until it first does. |
 | `replicare_table_check_rows_different` | gauge | `sync`, `target`, `table` | Rows that differed from the source at the table's last comparison(0 when it matched). |
 | `replicare_check_rows_requeued_total` | counter | `sync`, `target`, `table` | Rows the regular check found different and queued on the source to be written again. |
+| `replicare_check_rows_compared` | gauge | `sync`, `target`, `table` | Rows compared so far in the table a check is comparing with the source right now. Absent when nothing is being compared. |
 | `replicare_check_ranges_narrowed_total` | counter | `sync`, `target`, `table` | Key ranges the check tried again at half the size because a read ran past the time limit(very large rows). |
 | `replicare_copy_skipped_tables` | gauge | `sync`, `target`, `check` | Tables marked copied without being copied(`skip_initial_copy`), by where their check against the source stands: `pending`, `ok`, `drift`, or `off` when the check is turned off. Unset when no table skipped its copy. |
 | `replicare_sync_tables` | gauge | `sync`, `target` | How many tables the sync replicates: those its selection matches that have a primary key or unique key. `0` means it replicates nothing, which is also logged at ERROR with the reason. |

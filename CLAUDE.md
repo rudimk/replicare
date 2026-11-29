@@ -42,6 +42,26 @@ These came directly from the project owner and shape every other decision:
    **loudly**, never mangle. This is a hard product promise: **no value-transform capability
    exists, even as an opt-in.** (See §4.2.)
 
+### 1.1 Before shipping anything that runs in the background or for long (mandatory checklist)
+
+Added after production kept finding the same kind of gap (a check that ran for 40 minutes with
+no way to see it, `status` timing out on 820 tables, an ETA that went silent). Every new background
+job, long-running operation or operator command must answer all of these **before it is built**,
+and the **PR description answers each one** so the owner can see the answers before merging:
+
+1. **Is it visible while it runs?** A log line when it starts, and **progress at least once a
+   minute** (what it is on, how far) in the logs **and** a metric/dashboard panel, and `status`
+   where it fits. Silence between "started" and "done" is a bug.
+2. **What is logged when it ends or fails**, with the table/object named and the reason.
+3. **What happens on restart** — does it resume, start over, or lose its place?
+4. **What load does it put on each database**, and what paces it?
+5. **How does it behave at production size**: 820 tables; a 32 GB table; an 11 GB table of
+   270 KB rows; a busy source; a target that is behind. Time limits per query, not per command.
+6. **How does the operator stop it, skip it, or turn it off**, and what does the dashboard show
+   when it is off?
+7. **Does every query it adds to the dashboard work on a real Prometheus** (extra labels such as
+   `__replica__`, `cluster`, `k8s_*`: always aggregate `by (...)` the labels a panel shows)?
+
 ---
 
 ## 2. Project facts

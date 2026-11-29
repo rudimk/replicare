@@ -45,3 +45,64 @@ func TestGrafanaDashboardMatchesContract(t *testing.T) {
 		}
 	}
 }
+
+// Every dashboard query must aggregate to the labels its panel shows. A real Prometheus
+// adds labels of its own (production: __replica__, cluster, k8s_*), so a query that
+// returns raw series shows those in a table panel instead of the table and state (it
+// did, in 0.10.0's "Tables not confirmed (which ones)"), and can split one series into
+// several. So each query must aggregate (sum/max/min/count/avg/... by, or a function of
+// aggregated series), and every label a panel shows, in its legend or as a table column,
+// must be one the query aggregates by.
+func TestGrafanaDashboardQueriesAggregate(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/grafana/replicare-dashboard.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Panels []struct {
+			ID      int    `json:"id"`
+			Title   string `json:"title"`
+			Type    string `json:"type"`
+			Targets []struct {
+				Expr   string `json:"expr"`
+				Legend string `json:"legendFormat"`
+			} `json:"targets"`
+		} `json:"panels"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatal(err)
+	}
+	aggregates := regexp.MustCompile(`\b(sum|max|min|count|avg|topk|bottomk|histogram_quantile)\s*(by\s*\(|without\s*\(|\()`)
+	byClause := regexp.MustCompile(`\bby\s*\(([^)]*)\)`)
+	legendLabel := regexp.MustCompile(`\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}`)
+	checked := 0
+	for _, p := range d.Panels {
+		for _, tg := range p.Targets {
+			if !strings.Contains(tg.Expr, "replicare_") {
+				continue
+			}
+			checked++
+			if !aggregates.MatchString(tg.Expr) {
+				t.Errorf("panel %d %q: query %q does not aggregate; wrap it in max/sum/count by (the labels the panel shows)", p.ID, p.Title, tg.Expr)
+				continue
+			}
+			kept := map[string]bool{}
+			for _, m := range byClause.FindAllStringSubmatch(tg.Expr, -1) {
+				for _, l := range strings.Split(m[1], ",") {
+					kept[strings.TrimSpace(l)] = true
+				}
+			}
+			for _, m := range legendLabel.FindAllStringSubmatch(tg.Legend, -1) {
+				if !kept[m[1]] {
+					t.Errorf("panel %d %q: legend shows {{%s}}, but the query does not aggregate by it: %q", p.ID, p.Title, m[1], tg.Expr)
+				}
+			}
+			if p.Type == "table" && len(kept) == 0 {
+				t.Errorf("panel %d %q: a table panel shows the query's labels as columns, so its query must aggregate by (the columns): %q", p.ID, p.Title, tg.Expr)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no dashboard queries found; the test is not reading the dashboard")
+	}
+}
