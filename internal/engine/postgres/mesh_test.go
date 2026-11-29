@@ -32,7 +32,7 @@ func readRegister(t *testing.T, ctx context.Context, src *Source, ref engine.Tab
 
 // TestMeshTriggerStampsVersionRegister proves the cluster-member capture trigger
 // stamps the HLC version register (CLAUDE.md §5.3): local writes record (hlc, node),
-// the HLC advances monotonically, a delete writes a tombstone, and a PK-change
+// each key's version advances, a delete writes a tombstone, and a PK-change
 // tombstones the old key while stamping the new one.
 func TestMeshTriggerStampsVersionRegister(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -52,10 +52,11 @@ func TestMeshTriggerStampsVersionRegister(t *testing.T) {
 		t.Fatalf("register[1] = %+v ok=%v, want node n1, alive", r1, ok)
 	}
 	r2, _ := readRegister(t, ctx, src, ref, "id", 2)
-	// HLC is strictly ordered across the two row stamps (same or later physical, and
-	// on equal physical a higher logical).
-	if !versionGreater(r2, r1) {
-		t.Errorf("register[2] %+v should be HLC-after register[1] %+v", r2, r1)
+	// Versions of different keys are not strictly ordered (no node-wide counter: two
+	// rows written in the same millisecond may share a version, harmless because LWW
+	// only compares versions of one key), but the second is never below the first.
+	if versionGreater(r1, r2) {
+		t.Errorf("register[2] %+v should not be HLC-before register[1] %+v", r2, r1)
 	}
 
 	// Update row 1 → its version advances past the earlier one.

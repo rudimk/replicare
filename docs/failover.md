@@ -482,6 +482,15 @@ timestamp, the tie is broken by node name(its `node_id`, which defaults to its k
 clocks only affect which of two near-simultaneous writes counts as the later one - the nodes
 still all agree on the same winner.
 
+Keeping these timestamps never makes the application's writes wait for one another. A write
+works out its row's new timestamp from the row's own record, and only reads the node's clock,
+without locking it, so two transactions writing on the same node run side by side, however long
+either stays open. A later change to a row always carries a later timestamp than every earlier
+change to that row, made on this node or applied from another, even if the server's clock steps
+back. Changes to *different* rows made in the same millisecond may share a timestamp; that's
+harmless, since timestamps are only ever compared for the same row. Once a node has applied a
+change from another node, its own later writes, to any row, are timestamped after that change.
+
 Deletes take part in this too. A delete is recorded with its own timestamp, so a delete and a
 concurrent update are settled exactly the same way. These delete records are cleaned up once
 every node has seen them; on Redis, they're cleaned up after a fixed age instead, 24 hours by
@@ -524,9 +533,10 @@ application has to avoid them:
 On Postgres, `replicare` marks its own writes with a transaction-level setting, which needs no
 special privilege.
 
-On MySQL, `replicare` marks its own writes with a session variable, and keeps its timestamps in a
-plain table updated by ordinary SQL rather than a stored function; a stored function that writes
-data would need extra privileges on managed MySQL services, which we don't want to require.
+On MySQL, `replicare` marks its own writes with a session variable, and keeps its timestamps in
+plain tables read and written by ordinary SQL in its triggers rather than a stored function; a
+stored function that writes data would need extra privileges on managed MySQL services, which we
+don't want to require.
 
 Redis has no triggers, so `replicare` spots local changes by comparing each key against a
 fingerprint it stored on the previous pass. Each data key gets a hidden companion key holding its

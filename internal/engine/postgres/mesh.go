@@ -39,11 +39,17 @@ func registerTableName(ref engine.TableRef) string {
 	return "reg_" + hex.EncodeToString(sum[:10])
 }
 
-// hlcStateDDL creates the single-row hybrid-logical-clock state (CLAUDE.md §5.3): one
-// physical/logical pair per database, shared by this node's capture triggers (which
-// tick it on every local write) and the daemon's apply (which advances it past every
-// incoming version). node_id is this member's replication-origin identity, stamped
-// into every locally-originated version. The CHECK+fixed id keep it a singleton.
+// hlcStateDDL creates the single-row hybrid-logical-clock state (CLAUDE.md §6): one
+// physical/logical pair per database plus node_id, this member's replication-origin
+// identity, stamped into every locally-originated version. The CHECK+fixed id keep it
+// a singleton.
+//
+// The pair is a FLOOR, not a counter: application writes only READ it (hlc_now), and
+// only replicare's own connections raise it (hlc_observe at apply commit, and the
+// tombstone GC). A row every writer updated would serialise every application
+// transaction on the node behind one row lock, held until commit (the problem this
+// layout removes). Per-key ordering comes from each key's own register row instead
+// (registerStampSQL).
 const hlcStateDDL = `CREATE TABLE IF NOT EXISTS replicare.hlc_state (
 	id smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
 	physical bigint NOT NULL DEFAULT 0,
@@ -61,11 +67,33 @@ func hlcSeedDDL(nodeID string) string {
 		quoteLiteral(nodeID))
 }
 
-// hlcTickFnDDL advances the clock for a LOCAL change and returns the new (physical,
-// logical): if wall-clock ms exceeds the stored physical it resets logical to 0, else
-// it increments logical. Evaluated against the pre-update row (Postgres evaluates SET
-// right-hand sides on the old tuple), so it is the standard HLC send step. Every
-// captured local row bumps it, so locally-originated versions are strictly ordered.
+// hlcNowFnDDL is the read-only HLC send step the capture trigger calls for a LOCAL
+// change: the larger of (wall-clock ms, 0) and (floor.physical, floor.logical + 1),
+// plus this node's id. It only SELECTs hlc_state, so it never takes or waits for a
+// lock: concurrent application transactions do not serialise on it.
+//
+// It is not strictly increasing on its own (two writes in the same millisecond get the
+// same value); the register stamp makes each key's version strictly increasing
+// (registerStampSQL), and LWW only ever compares versions of the same key.
+const hlcNowFnDDL = `CREATE OR REPLACE FUNCTION replicare.hlc_now(OUT phys bigint, OUT logi int, OUT node text)
+LANGUAGE plpgsql AS $rc$
+DECLARE pt bigint; fp bigint; fl int;
+BEGIN
+	pt := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
+	SELECT physical, logical, node_id INTO fp, fl, node FROM replicare.hlc_state WHERE id = 1;
+	IF pt > fp THEN
+		phys := pt; logi := 0;
+	ELSE
+		phys := fp; logi := fl + 1;
+	END IF;
+END;
+$rc$`
+
+// hlcTickFnDDL is the clock step capture triggers installed by replicare 0.8.6 and
+// earlier call. Current triggers call hlc_now instead. It is kept, unchanged, because
+// those older trigger functions rely on it being strictly increasing (their register
+// stamp is an unconditional overwrite): until a restart's capture install replaces
+// them, they stay correct. It still updates hlc_state, which only raises the floor.
 const hlcTickFnDDL = `CREATE OR REPLACE FUNCTION replicare.hlc_tick(OUT phys bigint, OUT logi int)
 LANGUAGE plpgsql AS $rc$
 DECLARE pt bigint;
@@ -79,28 +107,22 @@ BEGIN
 END;
 $rc$`
 
-// hlcObserveFnDDL advances the clock past an INCOMING version at apply time (the HLC
-// receive step): the new physical is the max of the local physical, the incoming
-// physical, and wall-clock now; logical is bumped so a subsequent local tick is
-// strictly greater than anything seen. This is what makes a laggard node's next write
-// beat an older remote write despite clock skew (.sisyphus/multi-master-design.md §9).
+// hlcObserveFnDDL raises the floor to an INCOMING version (the HLC receive step), so
+// any later local write, to any key, stamps above everything this node has applied
+// (cross-key causal order and skew tolerance, .sisyphus/multi-master-design.md §9).
+// It runs only on replicare's own connections: at apply commit and in the tombstone
+// GC. The WHERE makes it a no-op, taking no row lock, when the floor is already at or
+// above the incoming version.
 const hlcObserveFnDDL = `CREATE OR REPLACE FUNCTION replicare.hlc_observe(in_phys bigint, in_log int)
 RETURNS void LANGUAGE plpgsql AS $rc$
-DECLARE pt bigint; new_phys bigint;
 BEGIN
-	pt := floor(extract(epoch from clock_timestamp()) * 1000)::bigint;
-	new_phys := GREATEST(pt, in_phys, (SELECT physical FROM replicare.hlc_state WHERE id = 1));
-	UPDATE replicare.hlc_state SET
-		physical = new_phys,
-		logical = CASE
-			WHEN new_phys = physical AND new_phys = in_phys THEN GREATEST(logical, in_log) + 1
-			WHEN new_phys = physical THEN logical + 1
-			WHEN new_phys = in_phys THEN in_log + 1
-			ELSE 0
-		END
-	WHERE id = 1;
+	UPDATE replicare.hlc_state SET physical = in_phys, logical = in_log
+	WHERE id = 1 AND (physical, logical) < (in_phys, in_log);
 END;
 $rc$`
+
+// meshFunctionDDL is every per-database mesh function, in install order.
+var meshFunctionDDL = []string{hlcNowFnDDL, hlcTickFnDDL, hlcObserveFnDDL}
 
 // registerTableDDL builds a table's version register: its primary-key columns (real
 // names + types, so it joins the user table naturally on apply) plus the current
@@ -126,8 +148,10 @@ func registerTableDDL(ref engine.TableRef, pk []captureCol) string {
 
 // meshTriggerFunctionDDL builds the cluster-member capture trigger function: like the
 // one-way function it records the changed PK into the delta table (PK-only), but it
-// ALSO stamps the version register with a fresh HLC tick and this node's id — so every
-// locally-originated change carries an ordered (hlc, node) for HLC-LWW. A delete (and
+// ALSO stamps the version register with a fresh HLC reading (hlc_now) and this node's
+// id — so every locally-originated change carries an ordered (hlc, node) for HLC-LWW.
+// It takes no node-wide lock: hlc_now only reads hlc_state, and the register row it
+// writes is the key's own. A delete (and
 // the old key of a PK-change) writes a tombstone (rc_deleted). Like the one-way
 // function it is SECURITY DEFINER with a pinned search_path and fully-qualified
 // references. It is installed only for cluster tables, so the one-way function is
@@ -155,8 +179,7 @@ func meshTriggerFunctionDDL(relID int, ref engine.TableRef, pk []captureCol) str
 	b.WriteString("LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $rc$\n")
 	b.WriteString("DECLARE h_phys bigint; h_log int; nid text;\n")
 	b.WriteString("BEGIN\n")
-	b.WriteString("\tSELECT phys, logi INTO h_phys, h_log FROM replicare.hlc_tick();\n")
-	b.WriteString("\tSELECT node_id INTO nid FROM replicare.hlc_state WHERE id = 1;\n")
+	b.WriteString("\tSELECT phys, logi, node INTO h_phys, h_log, nid FROM replicare.hlc_now();\n")
 	b.WriteString("\tIF TG_OP = 'INSERT' THEN\n")
 	fmt.Fprintf(&b, "\t\t%s\n", fmt.Sprintf(insertNew, "I"))
 	fmt.Fprintf(&b, "\t\t%s\n", stampNew)
@@ -182,8 +205,12 @@ func meshTriggerFunctionDDL(relID int, ref engine.TableRef, pk []captureCol) str
 
 // registerStampSQL builds one register upsert for the trigger: set (pk) -> (hlc, node,
 // deleted) using the NEW/OLD row's key columns and the trigger-local HLC/node
-// variables. A local write always wins its own node's register (its fresh tick
-// exceeds any stored version), so this is an unconditional upsert.
+// variables. The version it stores is always strictly greater, by (phys, log), than
+// the one the key's register held: the fresh reading when that is greater, else the
+// stored version with logical + 1. So a local write beats every earlier version of the
+// key, local or applied from a peer, even in the same millisecond or after the wall
+// clock steps back. Two writers of one key are already serialised by the user row's
+// lock, so this needs no lock beyond the key's own register row.
 func registerStampSQL(ref engine.TableRef, pk []captureCol, rowVar, physVar, logVar, nodeVar string, deleted bool) string {
 	reg := qualifiedCapture(registerTableName(ref))
 	keyCols := make([]string, len(pk))
@@ -193,12 +220,17 @@ func registerStampSQL(ref engine.TableRef, pk []captureCol, rowVar, physVar, log
 		keyCols[i] = q
 		keyVals[i] = rowVar + "." + q
 	}
+	// Every SET right-hand side reads the pre-update row, so both CASEs see the same
+	// stored version.
+	newer := "(EXCLUDED.rc_hlc_phys, EXCLUDED.rc_hlc_log) > (rc_reg.rc_hlc_phys, rc_reg.rc_hlc_log)"
 	return fmt.Sprintf(
-		"INSERT INTO %s (%s, rc_hlc_phys, rc_hlc_log, rc_node, rc_deleted) VALUES (%s, %s, %s, %s, %t) "+
-			"ON CONFLICT (%s) DO UPDATE SET rc_hlc_phys = EXCLUDED.rc_hlc_phys, rc_hlc_log = EXCLUDED.rc_hlc_log, "+
+		"INSERT INTO %s AS rc_reg (%s, rc_hlc_phys, rc_hlc_log, rc_node, rc_deleted) VALUES (%s, %s, %s, %s, %t) "+
+			"ON CONFLICT (%s) DO UPDATE SET "+
+			"rc_hlc_phys = CASE WHEN %s THEN EXCLUDED.rc_hlc_phys ELSE rc_reg.rc_hlc_phys END, "+
+			"rc_hlc_log = CASE WHEN %s THEN EXCLUDED.rc_hlc_log ELSE rc_reg.rc_hlc_log + 1 END, "+
 			"rc_node = EXCLUDED.rc_node, rc_deleted = EXCLUDED.rc_deleted, rc_updated_at = now();",
 		reg, strings.Join(keyCols, ", "), strings.Join(keyVals, ", "),
-		physVar, logVar, nodeVar, deleted, strings.Join(keyCols, ", "))
+		physVar, logVar, nodeVar, deleted, strings.Join(keyCols, ", "), newer, newer)
 }
 
 // ensureMeshState creates the per-database mesh objects (hlc_state + the HLC
@@ -209,7 +241,8 @@ func ensureMeshState(ctx context.Context, conn *pgx.Conn, nodeID string) error {
 	if nodeID == "" {
 		return fmt.Errorf("postgres: mesh: empty node_id")
 	}
-	for _, stmt := range []string{hlcStateDDL, hlcTickFnDDL, hlcObserveFnDDL, hlcSeedDDL(nodeID)} {
+	stmts := append(append([]string{hlcStateDDL}, meshFunctionDDL...), hlcSeedDDL(nodeID))
+	for _, stmt := range stmts {
 		if _, err := conn.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("postgres: ensure mesh state: %w", err)
 		}

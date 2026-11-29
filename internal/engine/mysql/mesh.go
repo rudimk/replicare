@@ -18,7 +18,7 @@ import (
 // byte-identical.
 //
 // Two MySQL-specific choices differ from Postgres:
-//   - The HLC is a table + INLINE SQL (a tick in the trigger body, an observe in the
+//   - The HLC is a table + INLINE SQL (a read in the trigger body, an observe in the
 //     apply), NOT a stored function: creating a data-modifying MySQL function needs
 //     SUPER/CREATE ROUTINE under the managed-provider default (log_bin_trust_function
 //     _creators=0), which violates the no-superuser mandate. Triggers already run as
@@ -36,9 +36,14 @@ func registerTableName(ref engine.TableRef) string {
 }
 
 // hlcStateDDL creates the single-row hybrid-logical-clock state: one physical/logical
-// pair per database, shared by this member's capture triggers (tick on every local
-// write) and the daemon's apply (observe past every incoming version). node_id is this
-// member's replication-origin identity, stamped into every locally-originated version.
+// pair per database plus node_id, this member's replication-origin identity, stamped
+// into every locally-originated version.
+//
+// The pair is a FLOOR, not a counter: capture triggers only READ it (hlcTickBody), and
+// only replicare's own connections raise it (the apply at commit, and the tombstone
+// GC). A row every trigger updated would serialise every application transaction on
+// the node behind one row lock, held until commit (the problem this layout removes).
+// Per-key ordering comes from each key's own register row instead (registerStampSQL).
 const hlcStateDDL = "CREATE TABLE IF NOT EXISTS " + captureDB_hlc + ` (
 	id       TINYINT NOT NULL PRIMARY KEY,
 	physical BIGINT  NOT NULL DEFAULT 0,
@@ -62,30 +67,50 @@ func hlcSeedSQL(nodeID string) string {
 // constant within a single statement, so every use in one statement agrees.
 const nowMillis = "FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000)"
 
-// hlcTickBody is the inline HLC send step for a trigger body: advance the clock and
-// read the new (physical, logical, node_id) into the trigger locals. The `logical`
-// assignment is written FIRST so it reads the OLD physical (MySQL single-table UPDATE
-// evaluates assignments left-to-right, using updated values only for columns set
-// earlier — physical is set second, so both reads are of the old physical).
+// hlcTickBody is the inline HLC send step for a trigger body: read the floor and node
+// id with a plain SELECT (a consistent read: no lock taken or waited for) and set
+// (rc_hp, rc_hl) to the larger of (wall-clock ms, 0) and (floor.physical,
+// floor.logical + 1). It is not strictly increasing on its own (two writes in the same
+// millisecond get the same value); the register stamp makes each key's version
+// strictly increasing (registerStampSQL), and LWW only compares versions of one key.
 var hlcTickBody = fmt.Sprintf(
 	"SET rc_ts = %[1]s;\n"+
-		"\t\tUPDATE %[2]s SET logical = IF(rc_ts > physical, 0, logical + 1), physical = IF(rc_ts > physical, rc_ts, physical) WHERE id = 1;\n"+
-		"\t\tSELECT physical, logical, node_id INTO rc_hp, rc_hl, rc_nid FROM %[2]s WHERE id = 1;",
+		"\t\tSELECT physical, logical, node_id INTO rc_fp, rc_fl, rc_nid FROM %[2]s WHERE id = 1;\n"+
+		"\t\tIF rc_ts > rc_fp THEN SET rc_hp = rc_ts, rc_hl = 0; ELSE SET rc_hp = rc_fp, rc_hl = rc_fl + 1; END IF;",
 	nowMillis, captureDB_hlc)
 
-// hlcObserveSQL is the inline HLC receive step for the apply: advance the clock past
-// an incoming (phys, log) so a subsequent local write is ordered after it. Single-
-// table UPDATE, so `logical` (first) reads the old physical. phys/log are integers
-// read from the staging, inlined as literals (no injection risk).
+// hlcFloorSQL reads the node's HLC floor.
+const hlcFloorSQL = "SELECT physical, logical FROM " + captureDB_hlc + " WHERE id = 1"
+
+// hlcObserveSQL is the inline HLC receive step: raise the floor to an incoming
+// (phys, log) so any later local write, to any key, stamps above it. It runs only on
+// replicare's own connections (apply commit, tombstone GC). phys/log are integers read
+// from the database, inlined as literals (no injection risk).
 func hlcObserveSQL(phys int64, log int) string {
-	g := fmt.Sprintf("GREATEST(%s, physical, %d)", nowMillis, phys)
-	return fmt.Sprintf(
-		"UPDATE %s SET logical = CASE "+
-			"WHEN %s = physical AND physical = %d THEN GREATEST(logical, %d) + 1 "+
-			"WHEN %s = physical THEN logical + 1 "+
-			"WHEN %s = %d THEN %d + 1 "+
-			"ELSE 0 END, physical = %s WHERE id = 1",
-		captureDB_hlc, g, phys, log, g, g, phys, log, g)
+	return fmt.Sprintf("UPDATE %s SET physical = %d, logical = %d WHERE id = 1 AND (physical, logical) < (%d, %d)",
+		captureDB_hlc, phys, log, phys, log)
+}
+
+// raiseFloor raises the HLC floor to (phys, log) when it is below it. The floor is read
+// first with a plain SELECT, so when it is already high enough (the usual case for an
+// older incoming version) no row lock is taken: an InnoDB UPDATE locks the row it finds
+// by key even when the rest of its WHERE is false.
+func raiseFloor(ctx context.Context, ex interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, phys int64, log int) error {
+	var fp int64
+	var fl int
+	if err := ex.QueryRowContext(ctx, hlcFloorSQL).Scan(&fp, &fl); err != nil {
+		return fmt.Errorf("read hlc floor: %w", err)
+	}
+	if fp > phys || (fp == phys && fl >= log) {
+		return nil
+	}
+	if _, err := ex.ExecContext(ctx, hlcObserveSQL(phys, log)); err != nil {
+		return fmt.Errorf("raise hlc floor: %w", err)
+	}
+	return nil
 }
 
 // registerTableDDL builds a table's version register: its primary-key columns (real
@@ -113,8 +138,16 @@ func registerTableDDL(ref engine.TableRef, pk []captureCol) string {
 
 // registerStampSQL builds one register upsert for the trigger body: set (pk) ->
 // (hlc, node, deleted) from the NEW/OLD row's key columns and the trigger-local HLC
-// vars. A local write always wins its own node's register (its fresh tick exceeds any
-// stored version), so this is an unconditional upsert.
+// vars. The version it stores is always strictly greater, by (phys, log), than the one
+// the key's register held: the fresh reading when that is greater, else the stored
+// version with logical + 1. So a local write beats every earlier version of the key,
+// local or applied from a peer, even in the same millisecond or after the wall clock
+// steps back. Two writers of one key are already serialised by the user row's lock.
+//
+// rc_hlc_log is assigned FIRST: MySQL evaluates the assignments left to right and a
+// later one sees the columns set before it, so the log CASE must read the old
+// rc_hlc_phys. rc_hlc_phys = GREATEST(new, old) is right whichever way the comparison
+// went, so it does not depend on the updated log.
 func registerStampSQL(ref engine.TableRef, pk []captureCol, rowVar string, deleted bool) string {
 	reg := captureRef(registerTableName(ref))
 	keyCols := make([]string, len(pk))
@@ -130,7 +163,9 @@ func registerStampSQL(ref engine.TableRef, pk []captureCol, rowVar string, delet
 	}
 	return fmt.Sprintf(
 		"INSERT INTO %s (%s, rc_hlc_phys, rc_hlc_log, rc_node, rc_deleted) VALUES (%s, rc_hp, rc_hl, rc_nid, %s) "+
-			"ON DUPLICATE KEY UPDATE rc_hlc_phys = VALUES(rc_hlc_phys), rc_hlc_log = VALUES(rc_hlc_log), "+
+			"ON DUPLICATE KEY UPDATE "+
+			"rc_hlc_log = IF((VALUES(rc_hlc_phys), VALUES(rc_hlc_log)) > (rc_hlc_phys, rc_hlc_log), VALUES(rc_hlc_log), rc_hlc_log + 1), "+
+			"rc_hlc_phys = GREATEST(VALUES(rc_hlc_phys), rc_hlc_phys), "+
 			"rc_node = VALUES(rc_node), rc_deleted = VALUES(rc_deleted), rc_updated_at = NOW(6);",
 		reg, strings.Join(keyCols, ", "), strings.Join(keyVals, ", "), del)
 }
@@ -141,6 +176,8 @@ func registerStampSQL(ref engine.TableRef, pk []captureCol, rowVar string, delet
 // re-captured (loop suppression — the MySQL analog of Postgres's WHEN guard, which
 // MySQL lacks), and (2) stamps the version register with a fresh inline HLC tick and
 // this node's id, writing a tombstone on a delete (and the old key of a PK-change).
+// It takes no node-wide lock: the HLC read is a plain SELECT, and the register row it
+// writes is the key's own.
 // The one-way triggerDDL is untouched, so the one-way path is byte-identical.
 func meshTriggerDDL(relID int, schema, table string, op byte, pk []captureCol) string {
 	ref := engine.TableRef{Schema: schema, Name: table}
@@ -193,7 +230,7 @@ func meshTriggerDDL(relID int, schema, table string, op byte, pk []captureCol) s
 	return fmt.Sprintf(
 		"CREATE DEFINER = CURRENT_USER TRIGGER %s.%s %s ON %s FOR EACH ROW\n"+
 			"BEGIN\n"+
-			"\tDECLARE rc_hp BIGINT; DECLARE rc_hl INT; DECLARE rc_nid VARCHAR(255); DECLARE rc_ts BIGINT;\n"+
+			"\tDECLARE rc_hp BIGINT; DECLARE rc_hl INT; DECLARE rc_nid VARCHAR(255); DECLARE rc_ts BIGINT; DECLARE rc_fp BIGINT; DECLARE rc_fl INT;\n"+
 			"\tIF @replicare_apply IS NULL THEN\n"+
 			"\t\t%s\n"+
 			"\t\t%s\n"+

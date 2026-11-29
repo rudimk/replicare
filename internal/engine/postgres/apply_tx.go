@@ -40,6 +40,9 @@ type pgApplyTx struct {
 	// sink's durable meshReady cache — but only after commit, so a rolled-back
 	// creation is re-ensured next pass (cluster mode only).
 	ensured map[engine.TableRef]bool
+	// observe is the max incoming version this transaction applied (cluster mode
+	// only); Commit raises the node's HLC floor to it just before COMMIT.
+	observe *hlcVersion
 }
 
 type stagingInfo struct {
@@ -179,6 +182,9 @@ func (tx *pgApplyTx) FillCyclic(ctx context.Context) error {
 // FillCyclic phase (the per-table NULL-then-fill drain), not here, so a landing pass
 // commits rows with those columns still NULL and the cycle is closed by a later fill.
 func (tx *pgApplyTx) Commit(ctx context.Context) error {
+	if err := tx.observeOnCommit(ctx); err != nil {
+		return err
+	}
 	if _, err := tx.sink.conn.Exec(ctx, "COMMIT"); err != nil {
 		return fmt.Errorf("postgres: apply: commit: %w", classifyFKViolation(err))
 	}

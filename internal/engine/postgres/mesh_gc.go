@@ -25,6 +25,11 @@ import (
 // it is never GC'd by mistake; and a tombstone whose delete is still pending on a down
 // peer keeps its delta (unpurged), so it correctly survives until that peer catches up
 // (the retention/reseed path bounds a permanently-down peer, §3.4).
+//
+// The same statement raises the node's HLC floor to the largest version it removes.
+// A local write stamps its version above the key's register row (registerStampSQL);
+// once the tombstone row is gone, only the floor is left to keep a re-created key
+// above its own earlier delete, should the wall clock have stepped back meanwhile.
 
 // GCTombstones removes version-register tombstones for a cluster table whose delete
 // has been fully consumed (no delta row remains for the key). It returns the number of
@@ -62,11 +67,16 @@ func (s *Source) GCTombstones(ctx context.Context, t engine.TableRef) (int64, er
 		conds[i] = fmt.Sprintf("d.k%d = g.%s", i+1, quoteIdentifier(k.Name))
 	}
 	sql := fmt.Sprintf(
-		"DELETE FROM %s AS g WHERE g.rc_deleted = true AND NOT EXISTS (SELECT 1 FROM %s d WHERE %s)",
+		"WITH g AS (DELETE FROM %s AS g WHERE g.rc_deleted = true AND NOT EXISTS (SELECT 1 FROM %s d WHERE %s) "+
+			"RETURNING g.rc_hlc_phys AS p, g.rc_hlc_log AS l), "+
+			"m AS (SELECT p, l FROM g ORDER BY p DESC, l DESC LIMIT 1), "+
+			"u AS (UPDATE replicare.hlc_state h SET physical = m.p, logical = m.l FROM m "+
+			"WHERE h.id = 1 AND (h.physical, h.logical) < (m.p, m.l) RETURNING 1) "+
+			"SELECT count(*) FROM g",
 		reg, delta, strings.Join(conds, " AND "))
-	tag, err := s.conn.Exec(ctx, sql)
-	if err != nil {
+	var n int64
+	if err := s.conn.QueryRow(ctx, sql).Scan(&n); err != nil {
 		return 0, fmt.Errorf("postgres: gc tombstones %s: %w", t, err)
 	}
-	return tag.RowsAffected(), nil
+	return n, nil
 }

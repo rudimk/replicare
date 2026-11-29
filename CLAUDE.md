@@ -741,6 +741,32 @@ Replication topology is **configured by the user**, never hardcoded:
   side table on PG/MySQL; a parallel metadata keyspace on Redis, since Redis is
   capture-less), loop suppression, and GC'd tombstones. See `.sisyphus/multi-master-design.md`
   (MM3–MM6). HA leader election (MM8) is still deferred.
+- **No node-wide clock row on the write path (decision, from a production review of a 4-node
+  plan; PG + MySQL).** The capture trigger used to tick `hlc_state` (`UPDATE … WHERE id = 1`) on
+  every captured row, so the row lock serialised every application writer on the node until
+  commit, let a long transaction block all writers, created new deadlocks, and made replicare's
+  apply (`hlc_observe`) contend with the app. Now: (1) **per-key order comes from the key's own
+  register row** — the trigger's register upsert keeps the larger version, `(new) > (stored)` →
+  new, else `(stored.phys, stored.log + 1)` (PG `INSERT … AS rc_reg … ON CONFLICT DO UPDATE` with
+  CASEs on the old row; MySQL `ON DUPLICATE KEY UPDATE` assigning `rc_hlc_log` first, then
+  `rc_hlc_phys = GREATEST(…)`), so a local write always beats every earlier version of that key
+  (same ms, clock stepped back, or a peer's version applied there); same-key writers are already
+  serialised by the user row lock. (2) **`hlc_state` is a read-only floor for the app**: PG
+  `replicare.hlc_now()` (new; one plain `SELECT`, returns phys/logi/node) and MySQL's inline trigger
+  read return max((wall ms, 0), (floor.phys, floor.log + 1)). PG `hlc_tick()` is **kept unchanged**
+  for trigger functions from older versions (their unconditional stamp needs a strictly increasing
+  tick) until the next capture install replaces them. (3) **Only replicare raises the floor**:
+  the apply records the max staged version and raises the floor (only if greater; MySQL reads it
+  first, since InnoDB locks a row found by key even when the rest of the WHERE is false) as the
+  **last statement before COMMIT**, so the holder never waits on anything after taking the lock;
+  and the tombstone GC raises it to the largest version it removes (PG: same statement via a
+  data-modifying CTE; MySQL: just before the delete), so a re-created key still beats its GC'd
+  tombstone. **Trade-off:** versions of *different* keys are no longer strictly ordered (equal in
+  one ms; a clock step back can order a later write to B below an earlier one to A) — harmless,
+  nothing compares versions across keys (LWW, GC and the floor's max are per key or a max). Floor
+  semantics are compatible with the old clock row, so no migration. Tests: `mesh_lock_test.go`
+  (PG, on 9.6 and 17) / `mesh_lock_integration_test.go` (MySQL, 5.7 and 8.4). Redis was never
+  affected (per-key register in its metadata keyspace, no shared clock).
 
 For one-way replication the source is authoritative (target rows are overwritten/deleted to
 match). Active-active resolves concurrent same-key writes by HLC last-write-wins (no user
@@ -1154,6 +1180,7 @@ invasive.
 | Initial copy vs deltas | **Enable capture first**, then chunked parallel copy; idempotent apply reconciles overlap → **no frozen snapshot needed** (handles huge DBs). |
 | Delivery | **At-least-once + idempotent upserts**, checkpointed cursors. |
 | Topology | **User choice**: default single→single; **fan-out supported**; **active-active mesh shipped** (PG/MySQL/Redis, `clusters:`, HLC-LWW; .sisyphus/multi-master-design.md). |
+| Mesh HLC locking | **No node-wide lock on the write path** (PG + MySQL): the trigger only READS `hlc_state` (a floor: PG `hlc_now()`, MySQL inline `SELECT`) and makes each key's version strictly increasing from **its own register row** (upsert keeps `(stored.phys, stored.log+1)` unless the new reading is greater). Only replicare raises the floor: apply, as the last statement before COMMIT (only when greater), and tombstone GC (to the largest version removed). PG `hlc_tick()` kept unchanged for older trigger bodies. Trade-off: versions of different keys may tie or invert across a clock step back; nothing compares them. See §6. |
 | Engine scope | **Never cross-engine.** A sync is **single-engine** (source + all targets share one engine: PG→PG, MySQL→MySQL, Redis→Redis). Follows from faithful transport (§1.7); enforced in config validation. |
 | Config model | **Neutral envelope + typed per-engine block, registry-dispatched** (§11). Each engine owns/validates its connection, selection, and CDC tuning. v1: Postgres block only; MySQL/Redis are extension points. |
 | Per-pipeline pause | Optional neutral **`enabled: true\|false`** on each `sync`/`cluster` (unset = enabled, pure opt-out). `false` = daemon skips it at startup (no ownership lock); source capture left installed so unpause+restart drains the backlog (data-loss-free), but source deltas grow + retention is paused while off. Start-time only (config change + restart). **Zero active syncs → daemon idles (does NOT exit), so a fully-paused config never CrashLoops; `status` shows `[PAUSED]`.** See §11. |

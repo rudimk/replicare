@@ -26,7 +26,10 @@ import (
 // it (error 1093), so the winner set is computed ONCE into a staging column (rc_win)
 // against the current register, and every value/register statement reads that flag —
 // which also guarantees the value and register statements agree on the same winners.
-// Both phases advance the target HLC past the max version seen (the receive step).
+// Both phases note the max version they staged, and Commit raises the target's HLC
+// floor to it as the transaction's last statement (the receive step). Raising it last
+// means the hlc_state row lock (taken only when the floor actually moves) is held for
+// nothing but COMMIT, so an apply transaction holding it never waits on anything.
 
 // stageUpsertCluster stages the versioned re-read, marks winners, and applies the
 // alive winners under HLC-LWW.
@@ -101,22 +104,46 @@ func (t *mysqlApplyTx) deleteTombstonesCluster(ctx context.Context, ref engine.T
 	return t.observeFromStaging(ctx, info.name)
 }
 
-// observeFromStaging advances the target HLC past the max version in the staging (the
-// HLC receive step). A no-op when the staging is empty.
+// observeFromStaging records the max version in the staging, for Commit to raise the
+// HLC floor to. A no-op when the staging is empty.
 func (t *mysqlApplyTx) observeFromStaging(ctx context.Context, stg string) error {
-	var phys int64
-	var log int
+	var v hlcVersion
 	err := t.tx.QueryRowContext(ctx,
 		fmt.Sprintf("SELECT rc_hlc_phys, rc_hlc_log FROM %s ORDER BY rc_hlc_phys DESC, rc_hlc_log DESC LIMIT 1", bq(stg))).
-		Scan(&phys, &log)
+		Scan(&v.phys, &v.log)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("mysql: cluster apply: read max version: %w", err)
 	}
-	if _, err := t.tx.ExecContext(ctx, hlcObserveSQL(phys, log)); err != nil {
-		return fmt.Errorf("mysql: cluster apply: advance clock: %w", err)
+	if t.observe == nil || v.greater(*t.observe) {
+		t.observe = &v
+	}
+	return nil
+}
+
+// hlcVersion is an HLC (physical, logical) pair.
+type hlcVersion struct {
+	phys int64
+	log  int
+}
+
+func (v hlcVersion) greater(o hlcVersion) bool {
+	if v.phys != o.phys {
+		return v.phys > o.phys
+	}
+	return v.log > o.log
+}
+
+// observeOnCommit raises the HLC floor to the max version this transaction applied.
+// Commit runs it just before COMMIT; a no-op when nothing was staged.
+func (t *mysqlApplyTx) observeOnCommit(ctx context.Context) error {
+	if t.observe == nil {
+		return nil
+	}
+	if err := raiseFloor(ctx, t.tx, t.observe.phys, t.observe.log); err != nil {
+		return fmt.Errorf("mysql: cluster apply: %w", err)
 	}
 	return nil
 }

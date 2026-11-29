@@ -41,7 +41,7 @@ func mysqlVersionGreater(a, b mysqlRegRow) bool {
 
 // TestMeshTriggerStampsVersionRegister proves the MySQL cluster-member capture
 // triggers stamp the HLC version register (CLAUDE.md §5.3): local writes record
-// (hlc, node), the HLC advances monotonically, a delete writes a tombstone, and a
+// (hlc, node), each key's version advances, a delete writes a tombstone, and a
 // PK-change tombstones the old key while stamping the new one.
 func TestMeshTriggerStampsVersionRegister(t *testing.T) {
 	if !integration(t) {
@@ -65,8 +65,11 @@ func TestMeshTriggerStampsVersionRegister(t *testing.T) {
 		t.Fatalf("register[1] = %+v ok=%v, want node n1, alive", r1, ok)
 	}
 	r2, _ := readRegister(t, ctx, s, ref, "id", 2)
-	if !mysqlVersionGreater(r2, r1) {
-		t.Errorf("register[2] %+v should be HLC-after register[1] %+v", r2, r1)
+	// Versions of different keys are not strictly ordered (no node-wide counter: two
+	// rows written in the same millisecond may share a version, harmless because LWW
+	// only compares versions of one key), but the second is never below the first.
+	if mysqlVersionGreater(r1, r2) {
+		t.Errorf("register[2] %+v should not be HLC-before register[1] %+v", r2, r1)
 	}
 
 	mustExec(t, ctx, s.db, "UPDATE rc_it.orders SET note='a2' WHERE id=1")

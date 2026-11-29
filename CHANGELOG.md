@@ -4,6 +4,24 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **Fixed: on an active-active cluster, application writes on a node waited for each other.**
+  Every write to a replicated table also updated one shared clock row on the node, and held that
+  row until its transaction committed, so on Postgres and MySQL each writing transaction waited for
+  the one before it to finish, a long transaction held up every writer on the node, and new
+  deadlocks became possible. `replicare`'s own writes into the node queued behind them as well. A
+  write now only reads the node's clock, and takes its row's timestamp from that row's own record,
+  so writers on a node no longer wait for each other or for `replicare`. A later change to a row
+  still always wins over an earlier one, even if the server's clock steps back, and ties are still
+  broken by node name. Changes to different rows made in the same millisecond may now share a
+  timestamp, which doesn't matter, since timestamps are only compared for the same row. Nothing
+  needs to be done by hand: the next start updates the capture machinery in place. On Postgres
+  that needs no lock on the application's tables. On MySQL each replicated table's triggers are
+  replaced once, as with any change to them, and a write landing in the moment between dropping
+  and re-creating a trigger isn't captured, so we suggest upgrading a MySQL cluster while its
+  application writes are paused. Redis is unaffected: it never had a shared clock.
+
 ## [0.8.6]
 
 - **Fixed: the backlog of a long queue could read far too low, then jump.** For a queue of 100,000
