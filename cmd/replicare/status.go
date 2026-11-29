@@ -93,6 +93,13 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	defer func() { _ = store.Close(context.Background()) }()
 
 	names := syncNames(cfg, only)
+	if note := skippedNote(cfg, only); note != "" {
+		fmt.Fprintf(stderr, "status: %s\n", note)
+	}
+	if len(names) == 0 {
+		fmt.Fprintln(stderr, "status: no enabled syncs in config")
+		return 0
+	}
 	paused := pausedSyncs(cfg)
 	reporter := status.NewReporter(store)
 	var enricher *live.Enricher
@@ -101,12 +108,25 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	}
 
 	// collect builds the current report set (state store + optional live enrichment).
-	collect := func(ctx context.Context) ([]status.Report, error) {
+	// There is no time limit on the whole: each state-store read and each live read has
+	// its own (connectTimeout), so a sync with many or very large tables takes as long as
+	// it needs and Ctrl-C stops it. One shared limit used to run out during the first
+	// sync's live reads and fail every sync after it, state-store reads included
+	// (production, 0.8.6). A sync whose state can't be read is reported with its error;
+	// the others still are.
+	collect := func(ctx context.Context) ([]status.Report, bool) {
 		reports := make([]status.Report, 0, len(names))
+		ok := true
 		for _, name := range names {
-			rep, err := reporter.Report(ctx, name)
+			if ctx.Err() != nil {
+				break
+			}
+			rctx, rcancel := context.WithTimeout(ctx, connectTimeout)
+			rep, err := reporter.Report(rctx, name)
+			rcancel()
 			if err != nil {
-				return nil, fmt.Errorf("report %s: %w", name, err)
+				ok = false
+				rep = status.Report{Sync: name, GeneratedAt: time.Now(), Error: fmt.Sprintf("state store: %v", err)}
 			}
 			rep.Paused = paused[name]
 			// Live enrichment still runs for a paused sync: its persisted cursors and the
@@ -118,39 +138,33 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 			}
 			reports = append(reports, rep)
 		}
-		return reports, nil
+		return reports, ok
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	if watch == 0 {
-		ctx, c := context.WithTimeout(context.Background(), connectTimeout)
-		defer c()
-		reports, err := collect(ctx)
-		if err != nil {
-			fmt.Fprintf(stderr, "status: %v\n", err)
-			return 1
-		}
+		reports, ok := collect(ctx)
+		code := 0
 		if asJSON {
-			return emitJSON(stdout, stderr, reports)
+			code = emitJSON(stdout, stderr, reports)
+		} else {
+			renderReports(stdout, reports, liveMode, time.Now())
 		}
-		renderReports(stdout, reports, liveMode, time.Now())
-		return 0
+		if code == 0 && !ok {
+			code = 1 // a sync's state could not be read
+		}
+		return code
 	}
 
 	// Watch mode: re-render every `watch` until SIGINT/SIGTERM.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	ticker := time.NewTicker(watch)
 	defer ticker.Stop()
 	for {
-		stepCtx, c := context.WithTimeout(ctx, connectTimeout)
-		reports, err := collect(stepCtx)
-		c()
-		if err != nil {
-			if ctx.Err() != nil {
-				return 0
-			}
-			fmt.Fprintf(stderr, "status: %v\n", err)
-			return 1
+		reports, _ := collect(ctx)
+		if ctx.Err() != nil {
+			return 0
 		}
 		if asJSON {
 			if code := emitJSON(stdout, stderr, reports); code != 0 {
@@ -184,17 +198,38 @@ func emitJSON(stdout, stderr io.Writer, reports []status.Report) int {
 	return 0
 }
 
-// syncNames returns the syncs to report: just `only` if set, else every sync in
-// the config.
+// syncNames returns the syncs to read: just `only` if set (even a paused one: naming it
+// is asking for it), else every enabled sync in the config. A paused sync isn't running,
+// so reading it costs time and load on its databases for nothing; status once ran out of
+// time on paused syncs before reaching the one that runs (production, 0.8.6).
 func syncNames(cfg *config.Config, only string) []string {
 	if only != "" {
 		return []string{only}
 	}
 	names := make([]string, 0, len(cfg.Syncs))
 	for _, s := range cfg.Syncs {
-		names = append(names, s.Name)
+		if s.IsEnabled() {
+			names = append(names, s.Name)
+		}
 	}
 	return names
+}
+
+// skippedNote says which paused syncs were left out, or "" when none were.
+func skippedNote(cfg *config.Config, only string) string {
+	if only != "" {
+		return ""
+	}
+	var paused []string
+	for _, s := range cfg.Syncs {
+		if !s.IsEnabled() {
+			paused = append(paused, s.Name)
+		}
+	}
+	if len(paused) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("skipped %d paused sync(s): %s (name one with --sync to read it)", len(paused), strings.Join(paused, ", "))
 }
 
 // pausedSyncs maps each sync name to whether it is paused (enabled: false), so the
@@ -219,6 +254,9 @@ func pausedSyncs(cfg *config.Config) map[string]bool {
 func renderReports(w io.Writer, reports []status.Report, live bool, now time.Time) {
 	for _, rep := range reports {
 		fmt.Fprintf(w, "sync: %s\n", rep.Sync)
+		if rep.Error != "" {
+			fmt.Fprintf(w, "  ERROR: %s\n", rep.Error)
+		}
 		if rep.Paused {
 			fmt.Fprintln(w, "  [PAUSED] disabled (enabled: false) — not running; source capture still queues deltas. Set enabled: true and restart to resume.")
 		} else {
