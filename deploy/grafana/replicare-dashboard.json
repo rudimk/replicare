@@ -1630,7 +1630,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state!=\"ok\"} == 1",
+          "expr": "max by (sync, target, table, state) (replicare_table_check_info{sync=~\"$sync\", target=~\"$target\", state!=\"ok\"} == 1)",
           "legendFormat": "",
           "range": false,
           "instant": true,
@@ -1644,10 +1644,13 @@
           "options": {
             "excludeByName": {
               "Time": true,
-              "Value": true,
-              "__name__": true,
-              "instance": true,
-              "job": true
+              "Value": true
+            },
+            "indexByName": {
+              "sync": 0,
+              "target": 1,
+              "table": 2,
+              "state": 3
             },
             "renameByName": {
               "sync": "Sync",
