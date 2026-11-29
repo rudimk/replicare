@@ -421,7 +421,9 @@ one key range at a time, on connections of its own, never the ones streaming use
 differ are looked up again after 30 seconds, so a row still on its way isn't counted. Every row
 found missing, extra or different is queued on the source as a change, so streaming writes it
 again from the source's current value(or deletes it from the target), and the table is compared
-again a minute later until it matches. Only a difference that doesn't shrink over 3 rounds in a
+again a minute later until it matches. A table being repaired, or one whose comparison couldn't
+run, goes ahead of the tables not yet checked as soon as its wait is over, so its result shows
+straight away. Only a difference that doesn't shrink over 3 rounds in a
 row is logged at ERROR, as `check.drift`; that usually means the target refuses the rows, and the
 streaming logs say why.
 

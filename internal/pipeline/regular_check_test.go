@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -274,5 +275,70 @@ func TestRegularCheckFailedAndStuck(t *testing.T) {
 	}
 	if store.count(observability.EventCheckRoundDone) != 0 {
 		t.Error("an all-match event while b differs")
+	}
+}
+
+// A table whose rows were just repaired (or whose comparison could not run) is compared
+// again as soon as its wait is over, ahead of tables never compared; before its wait is
+// over, the never-compared tables go first.
+func TestNextDueRepairedTablesGoFirst(t *testing.T) {
+	now := time.Now()
+	tblC := engine.TableRef{Schema: "s", Name: "c"}
+	tables := []engine.TableRef{tblA, tblB, tblC} // a and b never compared
+	repairing := map[engine.TableRef]state.TableCheck{tblC: {Result: checkRepairing, DueAt: now.Add(-time.Second)}}
+	if got, _ := nextDue(tables, repairing, nil, now); got != tblC {
+		t.Errorf("repaired table due: next = %s, want s.c ahead of the never-compared tables", got)
+	}
+	failed := map[engine.TableRef]state.TableCheck{tblC: {Result: checkFailed, DueAt: now.Add(-time.Second)}}
+	if got, _ := nextDue(tables, failed, nil, now); got != tblC {
+		t.Errorf("failed table due: next = %s, want s.c", got)
+	}
+	notYet := map[engine.TableRef]state.TableCheck{tblC: {Result: checkRepairing, DueAt: now.Add(time.Minute)}}
+	if got, _ := nextDue(tables, notYet, nil, now); got != tblA {
+		t.Errorf("repaired table not due yet: next = %s, want s.a (never compared)", got)
+	}
+	okLater := map[engine.TableRef]state.TableCheck{tblC: {Result: checkOK, DueAt: now.Add(-time.Hour)}}
+	if got, _ := nextDue(tables, okLater, nil, now); got != tblA {
+		t.Errorf("matching table overdue: next = %s, want s.a (no jump for a table that matched)", got)
+	}
+}
+
+// End to end in the loop: a table that differs is compared again a repair-wait later,
+// before the tables never compared that are still waiting.
+func TestRegularCheckRepairedTableNotStarved(t *testing.T) {
+	shortCheckTimers(t)
+	store := newCheckStore()
+	var tables []engine.TableRef
+	for i := 0; i < 30; i++ {
+		tables = append(tables, engine.TableRef{Schema: "s", Name: fmt.Sprintf("t%02d", i)})
+	}
+	first := tables[0]
+	fc := &fakeCompare{script: map[engine.TableRef][]SkipCheckResult{
+		first: {{Differing: 1, Detail: "1 row", Keys: []engine.KeyValues{{"1"}}}, {Match: true}},
+	}}
+	s := checkSyncer(store, fc)
+	s.Replicable = tables
+	s.CheckRepairWait = 20 * time.Millisecond
+	s.SkipCheck = func(ctx context.Context, ts []engine.TableRef) ([]SkipCheckResult, error) {
+		time.Sleep(5 * time.Millisecond)
+		return fc.compare(ctx, ts)
+	}
+	s.lagOK.Store(true)
+	runCheck(t, s, store)
+	waitFor(t, "the repaired table compared again", func() bool { return fc.callsOf(first) == 2 })
+	fc.mu.Lock()
+	var at int
+	n := 0
+	for i, c := range fc.calls {
+		if c == first {
+			n++
+			if n == 2 {
+				at = i
+			}
+		}
+	}
+	fc.mu.Unlock()
+	if at >= len(tables) {
+		t.Fatalf("repaired table compared again only at call %d, after every never-compared table (%d)", at, len(tables))
 	}
 }

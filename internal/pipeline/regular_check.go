@@ -160,21 +160,33 @@ func (s *Syncer) publishTableCheck(t engine.TableRef, rec state.TableCheck) {
 
 // nextDue picks the table to compare next: one never compared (in check order) first,
 // else the one due soonest.
-func nextDue(tables []engine.TableRef, recs map[engine.TableRef]state.TableCheck, deferred map[engine.TableRef]time.Time) (engine.TableRef, time.Time) {
+//
+// A table waiting to be compared again soon, because rows were just repaired or the
+// comparison could not run, goes ahead of everything else once its wait is over:
+// otherwise it queued behind every table never compared (a whole first round, hours on
+// 820 tables), and "being repaired" stayed on the dashboard long after the rows were
+// rewritten (production, 0.10.2).
+func nextDue(tables []engine.TableRef, recs map[engine.TableRef]state.TableCheck, deferred map[engine.TableRef]time.Time, now time.Time) (engine.TableRef, time.Time) {
 	var best engine.TableRef
 	var bestDue time.Time
-	found := false
+	bestUrgent, found := false, false
 	for _, t := range tables {
 		due := time.Time{} // never compared: due now
-		if rec, ok := recs[t]; ok {
+		rec, ok := recs[t]
+		if ok {
 			due = rec.DueAt
 		}
 		if d, ok := deferred[t]; ok && d.After(due) {
 			due = d
 		}
-		if !found || due.Before(bestDue) {
-			best, bestDue, found = t, due, true
+		urgent := ok && (rec.Result == checkRepairing || rec.Result == checkFailed) && !due.After(now)
+		switch {
+		case !found, urgent && !bestUrgent:
+		case urgent == bestUrgent && due.Before(bestDue):
+		default:
+			continue
 		}
+		best, bestDue, bestUrgent, found = t, due, urgent, true
 	}
 	return best, bestDue
 }
@@ -207,7 +219,7 @@ func (s *Syncer) runRegularCheck(ctx context.Context, cs state.TableCheckStore, 
 	roundStart := time.Now()
 	defer s.startRoundSummary(ctx)()
 	for {
-		t, due := nextDue(tables, recs, deferred)
+		t, due := nextDue(tables, recs, deferred, time.Now())
 		if wait := time.Until(due); wait > 0 {
 			s.setRound(phaseIdle, engine.TableRef{}, countChecks(tables, recs), due)
 			if !sleepCtx(ctx, min(wait, regularCheckIdle)) {
