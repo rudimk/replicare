@@ -57,7 +57,7 @@ func (d *Daemon) buildSyncer(ctx context.Context, sync *config.Sync, targetName 
 	syncer.VerifySkipped = sync.VerifiesSkippedCopy()
 	// The check also covers tables waiting for an automatic check (copied while the
 	// target's own triggers fired), so it is wired whatever skip_initial_copy says.
-	syncer.SkipCheck = d.skipCheck(sync, targetName)
+	syncer.SkipCheck = d.skipCheck(sync, targetName, syncer)
 	syncer.CheckRepairWait = checkRepairWait
 	// The regular check of every table (on by default for Postgres and MySQL; never on a
 	// target that is an active-active member).

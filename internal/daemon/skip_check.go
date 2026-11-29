@@ -33,7 +33,13 @@ var checkRepairWait time.Duration
 // automatic check) against the source for one
 // target: the same row-by-row comparison as `replicare verify`, on connections of its
 // own, limited to the given tables and this target.
-func (d *Daemon) skipCheck(sync *config.Sync, targetName string) func(context.Context, []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
+// checkReporter is told how far a running comparison has got (the Syncer).
+type checkReporter interface {
+	NoteCheckProgress(table string, rows int64)
+	NoteCheckDone(table string)
+}
+
+func (d *Daemon) skipCheck(sync *config.Sync, targetName string, rep checkReporter) func(context.Context, []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
 	syncName := sync.Name
 	return func(ctx context.Context, tables []engine.TableRef) ([]pipeline.SkipCheckResult, error) {
 		names := make([]string, len(tables))
@@ -51,8 +57,16 @@ func (d *Daemon) skipCheck(sync *config.Sync, targetName string) func(context.Co
 		opts.CollectKeys = true // a difference is repaired by sending these rows again
 		opts.Tables = names
 		opts.Targets = []string{targetName}
-		rep := live.New(d.cfg, skipCheckTimeout).VerifyWith(ctx, syncName, opts)
-		return skipCheckResults(rep, targetName, tables)
+		if rep != nil {
+			opts.Progress = rep.NoteCheckProgress
+			defer func() {
+				for _, n := range names {
+					rep.NoteCheckDone(n)
+				}
+			}()
+		}
+		report := live.New(d.cfg, skipCheckTimeout).VerifyWith(ctx, syncName, opts)
+		return skipCheckResults(report, targetName, tables)
 	}
 }
 

@@ -70,6 +70,9 @@ const (
 	MetricTableCheckRowsDifferent  = "replicare_table_check_rows_different"
 	MetricCheckRowsRequeuedTotal   = "replicare_check_rows_requeued_total"
 	MetricCheckRangesNarrowedTotal = "replicare_check_ranges_narrowed_total"
+	// MetricCheckRowsCompared is the rows compared so far in the table a check is
+	// comparing now; the series goes when that comparison ends.
+	MetricCheckRowsCompared = "replicare_check_rows_compared"
 	// A sync target (or cluster edge) whose start-up failed and is waiting to try again:
 	// 1 while waiting, 0 once it is running. The counter counts the failures. One sync
 	// failing to start no longer stops the daemon's other syncs, so this is how it shows.
@@ -140,6 +143,7 @@ var Metrics = []Metric{
 	{MetricTableCheckLastOK, Gauge, "When the regular check last found the table matching the source (Unix seconds; absent until it first does)", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricTableCheckRowsDifferent, Gauge, "Rows that differed from the source at the table's last comparison (0 when it matched)", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricCheckRowsRequeuedTotal, Counter, "Rows the regular check found different and queued on the source to be written again", []string{LabelSync, LabelTarget, LabelTable}},
+	{MetricCheckRowsCompared, Gauge, "Rows compared so far in the table a check is comparing with the source right now (absent when no comparison is running)", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricCheckRangesNarrowedTotal, Counter, "Key ranges the check tried again at half the size because a read ran past the time limit (very large rows)", []string{LabelSync, LabelTarget, LabelTable}},
 	{MetricCopySkippedTables, Gauge, "Tables marked copied without being copied (skip_initial_copy), by where their check against the source stands (pending, ok, drift, off)", []string{LabelSync, LabelTarget, "check"}},
 	{MetricSyncStartFailed, Gauge, "1 while a sync target is not running because its last attempt failed (starting up, or while streaming) and is waiting to be tried again; 0 from the moment the next attempt starts", []string{LabelSync, LabelTarget}},
@@ -276,4 +280,6 @@ const (
 	EventCheckFailed    = "check.failed"
 	// EventCheckRoundDone: the regular check found every table matching the source.
 	EventCheckRoundDone = "check.round_done"
+	// EventCheckProgress: once a minute while a check compares a table, how far it is.
+	EventCheckProgress = "check.progress"
 )

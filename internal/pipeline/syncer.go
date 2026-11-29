@@ -170,6 +170,9 @@ type Syncer struct {
 	// to it.
 	checkMu      sync.Mutex
 	oneTimeCheck sync.Map
+	// checkProg is where the comparison running now has got (check_progress.go).
+	checkProgMu sync.Mutex
+	checkProg   checkProgress
 
 	// progress accumulates streaming passes for the minute-by-minute progress line.
 	progress streamProgress

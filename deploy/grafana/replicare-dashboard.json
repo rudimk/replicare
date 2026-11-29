@@ -1319,7 +1319,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
+        "w": 5,
         "x": 0,
         "y": 32
       },
@@ -1393,8 +1393,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 6,
+        "w": 5,
+        "x": 5,
         "y": 32
       },
       "id": 54,
@@ -1456,8 +1456,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 10,
         "y": 32
       },
       "id": 55,
@@ -1590,6 +1590,61 @@
           "range": true,
           "instant": false,
           "refId": "D"
+        }
+      ]
+    },
+    {
+      "type": "bargauge",
+      "title": "Checking now",
+      "description": "The table a check is comparing with the source right now, and the rows compared so far. Updated after every key range; empty between tables and when nothing is being checked. The same shows in the logs once a minute as check.progress.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 32
+      },
+      "id": 58,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": false,
+        "valueMode": "text",
+        "namePlacement": "top",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (target, table) (replicare_check_rows_compared{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "{{table}} \u2192 {{target}}",
+          "range": false,
+          "instant": true,
+          "refId": "A"
         }
       ]
     },

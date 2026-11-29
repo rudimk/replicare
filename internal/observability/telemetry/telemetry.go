@@ -201,6 +201,22 @@ func (t *Telemetry) SetTableCheck(sync string, target engine.TargetID, table eng
 	}
 }
 
+// SetCheckProgress publishes the rows compared so far in the table being compared now.
+func (t *Telemetry) SetCheckProgress(sync string, target engine.TargetID, table engine.TableRef, rows int64) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	t.reg.Gauge(observability.MetricCheckRowsCompared).WithLabelValues(sync, string(target), table.String()).Set(float64(rows))
+}
+
+// ClearCheckProgress removes a table's rows-compared series once its comparison ends.
+func (t *Telemetry) ClearCheckProgress(sync string, target engine.TargetID, table engine.TableRef) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	t.reg.Gauge(observability.MetricCheckRowsCompared).DeleteLabelValues(sync, string(target), table.String())
+}
+
 // AddCheckRequeued counts rows the regular check queued to be written again, and key
 // ranges it narrowed because a read ran past the time limit.
 func (t *Telemetry) AddCheckRequeued(sync string, target engine.TargetID, table engine.TableRef, rows, narrowed int) {

@@ -4,6 +4,18 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.1]
+
+- **The checks now show how far they've got.** A check comparing a large table(production: 11 GB
+  in 41,000 rows) can take most of an hour, and between `check.started` and its result nothing
+  was logged, so there was no way to see it was moving. Now, while a table is being compared, a
+  `check.progress` line is logged once a minute with the table and the rows compared so far, and a
+  new "Checking now" panel in the dashboard's "Data match" row shows the same live(new metric
+  `replicare_check_rows_compared`). Re-import the dashboard to get it.
+- **Fixed: the "Tables not confirmed (which ones)" panel showed the Prometheus server's own labels**
+  (`__replica__`, `cluster`, `k8s_…`) instead of the sync, target, table and state. It now shows
+  only those four.
+
 ## [0.10.0]
 
 - **New: every table is checked against the source, again and again, and repaired.** Lag and
