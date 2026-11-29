@@ -4,6 +4,15 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.2]
+
+- **The regular check now says what it's doing, once a minute.** Most tables compare in seconds, so
+  the per-table progress line never appeared, and a round of hundreds of tables ran for hours with
+  nothing in the logs. Now, while the check is working, a `check.summary` line is logged once a
+  minute, for example `regular check on warehouse: 214 of 820 tables match the source, 606 not
+  checked yet; now comparing public.orders`, or that it's paused while the target is behind. When
+  every table is checked and nothing is due, one line says so, with when the next table is due.
+
 ## [0.10.1]
 
 - **The checks now show how far they've got.** A check comparing a large table(production: 11 GB

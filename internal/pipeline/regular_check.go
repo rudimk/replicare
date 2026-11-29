@@ -205,9 +205,11 @@ func (s *Syncer) runRegularCheck(ctx context.Context, cs state.TableCheckStore, 
 	// matched collects the tables confirmed since the last "every table matches" event.
 	matched := map[engine.TableRef]bool{}
 	roundStart := time.Now()
+	defer s.startRoundSummary(ctx)()
 	for {
 		t, due := nextDue(tables, recs, deferred)
 		if wait := time.Until(due); wait > 0 {
+			s.setRound(phaseIdle, engine.TableRef{}, countChecks(tables, recs), due)
 			if !sleepCtx(ctx, min(wait, regularCheckIdle)) {
 				return
 			}
@@ -216,6 +218,7 @@ func (s *Syncer) runRegularCheck(ctx context.Context, cs state.TableCheckStore, 
 		// Never compete with a catch-up: differences found while the target is behind
 		// are mostly changes still on their way, and the reads slow the catch-up.
 		for !s.lagOK.Load() {
+			s.setRound(phaseBehind, t, countChecks(tables, recs), time.Time{})
 			if !sleepCtx(ctx, lagWaitPoll) {
 				return
 			}
@@ -226,7 +229,9 @@ func (s *Syncer) runRegularCheck(ctx context.Context, cs state.TableCheckStore, 
 		}
 		delete(deferred, t)
 
+		s.setRound(phaseWaiting, t, countChecks(tables, recs), time.Time{})
 		s.checkMu.Lock()
+		s.setRound(phaseComparing, t, countChecks(tables, recs), time.Time{})
 		results, err := s.SkipCheck(ctx, []engine.TableRef{t})
 		s.checkMu.Unlock()
 		if ctx.Err() != nil {

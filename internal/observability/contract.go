@@ -282,4 +282,7 @@ const (
 	EventCheckRoundDone = "check.round_done"
 	// EventCheckProgress: once a minute while a check compares a table, how far it is.
 	EventCheckProgress = "check.progress"
+	// EventCheckSummary: once a minute while the regular check works, how many tables
+	// match, how many are left, and what it is doing now.
+	EventCheckSummary = "check.summary"
 )
