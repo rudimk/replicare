@@ -226,5 +226,27 @@ var schemaSet = migrate.Set{
 				   ADD COLUMN rel_file bigint NOT NULL DEFAULT 0`,
 			},
 		},
+		{
+			Version: 9,
+			Name:    "table_checks",
+			// The regular check of every table against the source (0.10.0): per table and
+			// target, the last result, when it last matched and when it is due next, so a
+			// restart carries on where the check was. Additive: one new table.
+			Statements: []string{
+				`CREATE TABLE replicare_state.table_checks (
+					sync           text NOT NULL REFERENCES replicare_state.syncs(name) ON DELETE CASCADE,
+					target         text NOT NULL,
+					schema_name    text NOT NULL,
+					table_name     text NOT NULL,
+					result         text NOT NULL,
+					rows_different bigint NOT NULL DEFAULT 0,
+					detail         text NOT NULL DEFAULT '',
+					checked_at     timestamptz NOT NULL,
+					confirmed_at   timestamptz,
+					due_at         timestamptz NOT NULL,
+					PRIMARY KEY (sync, target, schema_name, table_name)
+				)`,
+			},
+		},
 	},
 }

@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -24,7 +25,7 @@ func TestQueryLimitKeepsTheConnection(t *testing.T) {
 		return q.QueryRow(qctx, "SELECT pg_sleep(10)::text").Scan(&x)
 	})
 	qcancel()
-	if err == nil || !isQueryCanceled(err) || !strings.Contains(err.Error(), "still usable") {
+	if err == nil || !isQueryCanceled(err) || !errors.Is(err, engine.ErrQueryTimeout) || !strings.Contains(err.Error(), "still usable") {
 		t.Fatalf("slow read: err = %v, want the server's statement timeout", err)
 	}
 	if took := time.Since(start); took > 2500*time.Millisecond {

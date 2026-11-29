@@ -11,6 +11,7 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -175,6 +176,43 @@ func (t *Telemetry) SetTablesToCheck(sync string, target engine.TargetID, pendin
 	g.WithLabelValues(sync, string(target), "repairing").Set(float64(repairing))
 	g.WithLabelValues(sync, string(target), "ok").Set(float64(ok))
 	g.WithLabelValues(sync, string(target), "drift").Set(float64(drift))
+}
+
+// tableCheckStates are the values replicare_table_check_info's state label takes.
+var tableCheckStates = []string{"not_checked", "ok", "repairing", "differs", "failed"}
+
+// SetTableCheck publishes where the regular check of one table stands: its state (one
+// series per table), the rows that differed at the last comparison, and, once it has
+// matched, when it last did (lastOK zero: never).
+func (t *Telemetry) SetTableCheck(sync string, target engine.TargetID, table engine.TableRef, st string, rowsDifferent int, lastOK time.Time) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	g := t.reg.Gauge(observability.MetricTableCheckInfo)
+	for _, other := range tableCheckStates {
+		if other != st {
+			g.DeleteLabelValues(sync, string(target), table.String(), other)
+		}
+	}
+	g.WithLabelValues(sync, string(target), table.String(), st).Set(1)
+	t.reg.Gauge(observability.MetricTableCheckRowsDifferent).WithLabelValues(sync, string(target), table.String()).Set(float64(rowsDifferent))
+	if !lastOK.IsZero() {
+		t.reg.Gauge(observability.MetricTableCheckLastOK).WithLabelValues(sync, string(target), table.String()).Set(float64(lastOK.Unix()))
+	}
+}
+
+// AddCheckRequeued counts rows the regular check queued to be written again, and key
+// ranges it narrowed because a read ran past the time limit.
+func (t *Telemetry) AddCheckRequeued(sync string, target engine.TargetID, table engine.TableRef, rows, narrowed int) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	if rows > 0 {
+		t.reg.Counter(observability.MetricCheckRowsRequeuedTotal).WithLabelValues(sync, string(target), table.String()).Add(float64(rows))
+	}
+	if narrowed > 0 {
+		t.reg.Counter(observability.MetricCheckRangesNarrowedTotal).WithLabelValues(sync, string(target), table.String()).Add(float64(narrowed))
+	}
 }
 
 // SetSyncStartFailed marks a sync target's start-up as failed and waiting to be retried

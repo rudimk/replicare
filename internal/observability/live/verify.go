@@ -50,6 +50,11 @@ type VerifyTable struct {
 	Mode string `json:"mode"`
 	// Chunks is how many key ranges were compared (chunked and sampled modes).
 	Chunks int `json:"chunks,omitempty"`
+	// Narrowed counts the key ranges tried again at half the size because a read ran
+	// past the time limit (very large rows); SmallestRange is the fewest rows a range
+	// was cut to.
+	Narrowed      int `json:"ranges_narrowed,omitempty"`
+	SmallestRange int `json:"smallest_range_rows,omitempty"`
 	// Missing, Extra and Different count the rows that still differed after the
 	// re-check: on the source but not the target, on the target but not the source,
 	// and on both with different values. Keys lists up to MaxKeys of them; Truncated

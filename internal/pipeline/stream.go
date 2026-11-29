@@ -35,7 +35,12 @@ func (s *Syncer) Stream(ctx context.Context) error {
 	defer s.startTrackSweeper(ctx)()
 	// Check the tables that skipped their copy (skip_initial_copy) against the source,
 	// in the background on connections of its own, once the target has caught up.
+	s.sharedNote(ctx)
 	defer s.startSkipCheck(ctx)()
+	// Compare every table with the source again and again (the sync's check:), in the
+	// background on connections of its own, once the target has caught up; never at the
+	// same time as the check above.
+	defer s.startRegularCheck(ctx)()
 	interval := s.DrainInterval
 	if interval <= 0 {
 		interval = time.Second
@@ -178,7 +183,9 @@ func (s *Syncer) streamOnce(ctx context.Context) error {
 	var backlogs map[engine.TableRef]engine.DeltaBacklog
 	if !s.monitorOn.Load() {
 		backlogs = s.publishBacklogs(ctx)
-		if allCaughtUp(backlogs, s.Replicable) {
+		caught := allCaughtUp(backlogs, s.Replicable)
+		s.noteLag(caught)
+		if caught {
 			s.noteCaughtUp()
 		}
 	}

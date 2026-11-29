@@ -102,6 +102,14 @@ config:
       # skip_initial_copy:
       #   enabled: true
       #   verify: true      # default; false skips the check
+      # Every table is compared with the source, row by row, once the target has caught
+      # up, and again each interval after; rows that differ are written again from the
+      # source (Postgres and MySQL, on by default). It reads every table on both
+      # databases once per interval, paced and only while caught up. See
+      # https://replicare.rudimk.com/configuration.html#checking-the-data-matches-check
+      # check:
+      #   enabled: false    # turns it off
+      #   interval: 24h     # default
       # The target's own triggers (Postgres, on by default) don't fire on replicare's
       # writes: skipped via replica mode where allowed, else switched off while the sync
       # runs and switched back on when it is paused. false lets them fire, as before. See

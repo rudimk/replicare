@@ -112,6 +112,15 @@ type Syncer struct {
 	// CheckRepairWait is how long the check waits after queueing rows that differ before
 	// comparing again (0 = a minute).
 	CheckRepairWait time.Duration
+	// RegularCheck compares every table with the source again and again once the target
+	// has caught up, each CheckInterval after its last comparison, and repairs what
+	// differs (the sync's check:, see regular_check.go). It uses SkipCheck to compare.
+	RegularCheck  bool
+	CheckInterval time.Duration
+	// CheckShared holds the target tables another job in the config also writes to.
+	// Neither check compares them: rows another job wrote look extra here, and
+	// repairing them would delete them.
+	CheckShared map[engine.TableRef]bool
 
 	// Heartbeat, if set, is called whenever streaming makes progress — after each pass
 	// (success or handled error), and inside a pass as work completes (a table's apply
@@ -152,6 +161,15 @@ type Syncer struct {
 	// check is waiting.
 	caughtUp     chan struct{}
 	caughtUpOnce sync.Once
+	// lagOK says every table's oldest queued change was under a minute old at the last
+	// backlog reading; the regular check waits while it is not.
+	lagOK atomic.Bool
+	// checkMu is held while either check compares tables, so the two never read the
+	// databases at the same time; oneTimeCheck holds the tables the one-time check
+	// (skipped copies, pending checks) is still handling, which the regular check leaves
+	// to it.
+	checkMu      sync.Mutex
+	oneTimeCheck sync.Map
 
 	// progress accumulates streaming passes for the minute-by-minute progress line.
 	progress streamProgress

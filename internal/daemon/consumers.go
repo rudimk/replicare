@@ -99,3 +99,46 @@ func (d *Daemon) jobStarted(ctx context.Context, job string) (bool, error) {
 	}
 	return len(prog) > 0, nil
 }
+
+// sharedTargetTables lists the tables of a sync target's database that another job in
+// the config also writes to: another sync target, or a cluster node, on the same
+// database (config.ConnIdentity), paused or not (its rows are there either way). Each
+// job's tables come from introspecting the target with that job's own selection. The
+// checks leave these tables alone: a row another job wrote looks "extra" to this sync,
+// and repairing it would delete it.
+func (d *Daemon) sharedTargetTables(ctx context.Context, sink engine.Sink, tgtEp *config.Endpoint, syncName, targetName string) (map[engine.TableRef]bool, error) {
+	id := config.ConnIdentity(tgtEp)
+	if id == "" {
+		return nil, nil
+	}
+	var sels []engine.Selection
+	for _, s := range d.cfg.Syncs {
+		for _, tg := range s.Targets {
+			if s.Name == syncName && tg == targetName {
+				continue
+			}
+			if config.ConnIdentity(d.cfg.Targets[tg]) == id {
+				sels = append(sels, engine.Selection{Include: s.Include, Exclude: s.Exclude})
+			}
+		}
+	}
+	for _, cl := range d.cfg.Clusters {
+		for _, n := range cl.Members {
+			if config.ConnIdentity(d.cfg.Nodes[n]) == id {
+				sels = append(sels, engine.Selection{Include: cl.Include, Exclude: cl.Exclude})
+				break
+			}
+		}
+	}
+	out := map[engine.TableRef]bool{}
+	for _, sel := range sels {
+		schema, err := sink.Introspect(ctx, sel)
+		if err != nil {
+			return nil, fmt.Errorf("tables another job writes on this target: %w", err)
+		}
+		for _, t := range schema.Tables {
+			out[t.Ref] = true
+		}
+	}
+	return out, nil
+}
