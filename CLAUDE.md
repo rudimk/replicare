@@ -287,6 +287,16 @@ correctness mechanism** — only a lag/observability signal.
   (`Enricher.revive`: HealthCheck, else Close + Connect) before the next table; one that can't be
   reopened stops only its own reads. The long-queue backlog estimate counts only track rows whose
   delta is still queued (leftovers from before 0.7.0 made it read low, then jump).
+- **No command-wide deadlines in the CLI; paused syncs not read (decision, from production on
+  0.8.6).** `status` ran every sync under one 30s context: the first sync's live reads used it up
+  and the next sync's state-store read failed the whole command; `capture install` ran 820 tables
+  under one 30s context. Now only connect/introspect and each individual read take
+  `connectTimeout` (a var for tests); `status` reads each sync's state under its own limit and
+  reports a failure per sync (`Report.Error`); `capture` installs under the signal context only.
+  `status`/`verify` read only **enabled** syncs (`syncNames`; `--sync` names a paused one on
+  purpose; a stderr note lists the skipped). `verify` on Ctrl-C stops at once
+  (`VerifyReport.Interrupted`, no revive on a cancelled ctx, exit 130) and prints each table's
+  result as it finishes (`VerifyOptions.TableDone`).
 
 **Foreign keys on the target — dependency-ordered apply (decision):** since we apply coalesced,
 otherwise-unordered batches, we **topologically sort by the FK graph**: **upserts apply

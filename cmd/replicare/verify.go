@@ -128,8 +128,11 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	names := syncNames(cfg, only)
+	if note := skippedNote(cfg, only); note != "" {
+		fmt.Fprintf(stderr, "verify: %s\n", note)
+	}
 	if len(names) == 0 {
-		fmt.Fprintln(stderr, "verify: no syncs in config")
+		fmt.Fprintln(stderr, "verify: no enabled syncs in config")
 		return 2
 	}
 	if len(opts.Tables) > 0 && len(names) > 1 {
@@ -140,13 +143,27 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	enricher := live.New(cfg, connectTimeout)
 	if !asJSON {
 		opts.Progress = progressPrinter(stderr)
+		opts.TableDone = func(target string, row live.VerifyTable) {
+			st := row.Status
+			if row.Error != "" {
+				st = "error: " + row.Error
+			}
+			fmt.Fprintf(stderr, "verify: %s -> %s: %s (%d rows on the source)\n", row.Table, target, st, row.SourceRows)
+		}
 	}
 
 	runOnce := func(ctx context.Context) ([]live.VerifyReport, bool) {
 		reports := make([]live.VerifyReport, 0, len(names))
 		converged := true
 		for _, name := range names {
+			if ctx.Err() != nil {
+				break // stopped: the syncs not reached yet were not checked
+			}
 			rep := enricher.VerifyWith(ctx, name, opts)
+			if ctx.Err() != nil && !rep.Interrupted {
+				// Stopped while connecting or reading the table list: nothing was compared.
+				rep = live.VerifyReport{Sync: name, Interrupted: true}
+			}
 			rep.Paused = paused[name]
 			if rep.Error != "" || !rep.Converged {
 				converged = false
@@ -168,6 +185,10 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 			}
 		} else {
 			renderVerify(stdout, reports)
+		}
+		if ctx.Err() != nil {
+			fmt.Fprintln(stderr, "verify: stopped before every table was checked; the results above cover only the tables listed")
+			return 130
 		}
 		if converged {
 			return 0
@@ -234,7 +255,10 @@ func emitVerifyJSON(stdout, stderr io.Writer, reports []live.VerifyReport) int {
 func renderVerify(w io.Writer, reports []live.VerifyReport) {
 	for _, rep := range reports {
 		summary := "CONVERGED"
-		if rep.Error != "" || !rep.Converged {
+		switch {
+		case rep.Interrupted:
+			summary = "INTERRUPTED: only the tables listed were checked"
+		case rep.Error != "" || !rep.Converged:
 			summary = "DIVERGED"
 		}
 		if rep.Paused {

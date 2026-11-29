@@ -18,6 +18,9 @@ type VerifyReport struct {
 	Targets   []VerifyTarget `json:"targets"`
 	Converged bool           `json:"converged"`
 	Error     string         `json:"error,omitempty"`
+	// Interrupted is set when the check was stopped (Ctrl-C) before every table was
+	// compared: the tables listed were checked, the rest were not. Not a divergence.
+	Interrupted bool `json:"interrupted,omitempty"`
 }
 
 // VerifyTarget is one target's per-table convergence within the sync.
@@ -95,6 +98,9 @@ type VerifyOptions struct {
 	CollectKeys bool
 	// Progress, if set, is called after each key range with the rows checked so far.
 	Progress func(table string, rowsChecked int64)
+	// TableDone, if set, is called as each table's comparison with a target finishes, so
+	// a long check shows its results as it goes, not only at the end.
+	TableDone func(target string, row VerifyTable)
 }
 
 const (
@@ -228,16 +234,29 @@ func (e *Enricher) VerifyWith(ctx context.Context, name string, opts VerifyOptio
 		if len(live) == 0 {
 			continue
 		}
+		if ctx.Err() != nil {
+			rep.Interrupted = true
+			break
+		}
 		var rows map[*verifyTarget]VerifyTable
 		if allChunked {
 			rows = e.verifyChunked(ctx, srcChunked, live, rt, opts)
 		} else {
 			rows = e.verifyWhole(ctx, srcVerifier, live, rt)
 		}
+		if ctx.Err() != nil {
+			// Stopped part-way through this table: it was not checked, so it is neither
+			// an error nor a divergence. Don't try to reconnect on a stopped command.
+			rep.Interrupted = true
+			break
+		}
 		failed := false
 		for _, vt := range live {
 			vt.report.Tables = append(vt.report.Tables, rows[vt])
 			failed = failed || rows[vt].Status == "error"
+			if opts.TableDone != nil {
+				opts.TableDone(vt.report.Target, rows[vt])
+			}
 		}
 		// A table that failed may have cost a connection (a read past its time limit
 		// closes a Postgres one); open it again so the tables after it are still checked.
@@ -272,6 +291,9 @@ func (e *Enricher) VerifyWith(ctx context.Context, name string, opts VerifyOptio
 			rep.Converged = false
 		}
 		rep.Targets = append(rep.Targets, vt.report)
+	}
+	if rep.Interrupted {
+		rep.Converged = false // not every table was compared
 	}
 	return rep
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/signal"
+	"syscall"
 
 	"github.com/rudimk/replicare/internal/config"
 	"github.com/rudimk/replicare/internal/engine"
@@ -79,19 +81,28 @@ func captureOne(stdout io.Writer, cfg *config.Config, sync *config.Sync, action 
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
-	defer cancel()
+	// Only connecting and reading the table list are time-limited. The install or
+	// removal itself runs as long as it needs, table by table (each one already waits at
+	// most a couple of seconds for a lock, retries, then fails loud): one limit over the
+	// whole command used to stop a large schema part-way (820 tables take minutes).
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	source, err := eng.NewSource(src.Conn.ConnConfig())
 	if err != nil {
 		return err
 	}
-	if err := source.Connect(ctx); err != nil {
+	cctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	err = source.Connect(cctx)
+	cancel()
+	if err != nil {
 		return fmt.Errorf("connect source: %w", err)
 	}
-	defer func() { _ = source.Close(ctx) }()
+	defer func() { _ = source.Close(context.Background()) }()
 
-	schema, err := source.Introspect(ctx, engine.Selection{Include: sync.Include, Exclude: sync.Exclude})
+	ictx, cancel := context.WithTimeout(ctx, connectTimeout)
+	schema, err := source.Introspect(ictx, engine.Selection{Include: sync.Include, Exclude: sync.Exclude})
+	cancel()
 	if err != nil {
 		return fmt.Errorf("introspect: %w", err)
 	}

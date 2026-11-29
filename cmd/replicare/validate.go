@@ -13,9 +13,10 @@ import (
 	"github.com/rudimk/replicare/internal/observability"
 )
 
-// connectTimeout bounds each connect+introspect step so validate fails fast
-// against an unreachable endpoint rather than hanging.
-const connectTimeout = 30 * time.Second
+// connectTimeout bounds each connect+introspect step (and, in status, each read) so a
+// command fails fast against an unreachable endpoint rather than hanging. A var so
+// tests can shorten it.
+var connectTimeout = 30 * time.Second
 
 // runValidate implements `replicare validate <config>`: it loads the config,
 // runs pre-flight for every (sync, target) pair, renders the classified report,
