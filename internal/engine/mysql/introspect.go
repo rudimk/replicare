@@ -234,3 +234,18 @@ func introspectForeignKeys(ctx context.Context, db *sql.DB, t engine.TableRef) (
 	}
 	return out, nil
 }
+
+var _ engine.TableLister = (*Source)(nil)
+
+// ListTables implements engine.TableLister: the base tables introspection lists,
+// filtered by the selection.
+func (s *Source) ListTables(ctx context.Context, sel engine.Selection) ([]engine.TableRef, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("mysql: list tables: not connected")
+	}
+	refs, _, _, err := listTables(ctx, s.db)
+	if err != nil {
+		return nil, err
+	}
+	return selectTables(refs, sel)
+}

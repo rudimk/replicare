@@ -28,6 +28,63 @@ import (
 //     setting is turned off, or by `replicare triggers restore`;
 //   - a trigger this role may not switch off refuses the start, listing what to do.
 
+// TriggerPlan is what a start does with the target's own triggers on the replicated
+// tables. guardTargetTriggers acts on it; `replicare plan` shows it, from the same code.
+type TriggerPlan struct {
+	// App are the target's own triggers (replicare's own capture triggers left out).
+	App []engine.TargetTrigger
+	// Capture: the target holds replicare's own capture on these tables (it is also a
+	// source), so replicare's writes must not skip triggers there.
+	Capture bool
+	// Ordinary counts the App triggers set to fire in ordinary sessions.
+	Ordinary int
+	// Replica: replicare's target connections run in replica mode, so the Ordinary
+	// triggers skip its writes with nothing changed on the target.
+	Replica bool
+	// Off would still fire and are switched off while the sync runs (saved first, and
+	// switched back on when it is paused or by `replicare triggers restore`).
+	Off []engine.TargetTrigger
+	// NotOwned would still fire but this role may not switch them off: the start is
+	// refused until they are dealt with.
+	NotOwned []engine.TargetTrigger
+}
+
+// PlanTriggers decides what to do with the target's triggers. replicaAllowed is asked
+// only when replica mode would help (ordinary triggers, and no capture on the target).
+func PlanTriggers(all []engine.TargetTrigger, replicaAllowed func() (bool, error)) (TriggerPlan, error) {
+	var p TriggerPlan
+	for _, t := range all {
+		if t.Replicare {
+			p.Capture = true
+			continue
+		}
+		p.App = append(p.App, t)
+	}
+	for _, t := range p.App {
+		if t.Mode == "O" {
+			p.Ordinary++
+		}
+	}
+	if p.Ordinary > 0 && !p.Capture {
+		ok, err := replicaAllowed()
+		if err != nil {
+			return p, err
+		}
+		p.Replica = ok
+	}
+	for _, t := range p.App {
+		if !t.Fires(p.Replica) {
+			continue
+		}
+		if !t.Owned {
+			p.NotOwned = append(p.NotOwned, t)
+			continue
+		}
+		p.Off = append(p.Off, t)
+	}
+	return p, nil
+}
+
 // guardTargetTriggers runs at the start of bring-up.
 func (s *Syncer) guardTargetTriggers(ctx context.Context) error {
 	g, ok := s.Sink.(engine.TriggerGuard)
@@ -62,38 +119,11 @@ func (s *Syncer) guardTargetTriggers(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var app []engine.TargetTrigger
-	capture := false
-	for _, t := range all {
-		if t.Replicare {
-			capture = true
-			continue
-		}
-		app = append(app, t)
+	plan, err := PlanTriggers(all, func() (bool, error) { return g.ReplicaModeAllowed(ctx) })
+	if err != nil {
+		return err
 	}
-	ordinary := 0
-	for _, t := range app {
-		if t.Mode == "O" {
-			ordinary++
-		}
-	}
-	replica := false
-	if ordinary > 0 && !capture {
-		if replica, err = g.ReplicaModeAllowed(ctx); err != nil {
-			return err
-		}
-	}
-	var off, notOwned []engine.TargetTrigger
-	for _, t := range app {
-		if !t.Fires(replica) {
-			continue
-		}
-		if !t.Owned {
-			notOwned = append(notOwned, t)
-			continue
-		}
-		off = append(off, t)
-	}
+	app, capture, ordinary, replica, off, notOwned := plan.App, plan.Capture, plan.Ordinary, plan.Replica, plan.Off, plan.NotOwned
 	if len(notOwned) > 0 {
 		return fmt.Errorf("%s on the target would fire on replicare's writes and make the target differ "+
 			"from the source, and this role does not own %s, so it may not switch them off. Connect as the "+
@@ -102,6 +132,7 @@ func (s *Syncer) guardTargetTriggers(ctx context.Context) error {
 	}
 
 	if replica {
+		s.replicaOn = true
 		sinks := []engine.Sink{s.Sink}
 		for _, w := range s.Workers {
 			sinks = append(sinks, w.Sink)

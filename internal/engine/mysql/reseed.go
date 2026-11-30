@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
+	"strconv"
 
 	"github.com/rudimk/replicare/internal/engine"
 )
@@ -45,15 +47,40 @@ func (s *Sink) ReseedSequences(ctx context.Context, t engine.TableRef, dryRun bo
 		return res, fmt.Errorf("mysql: max(%s) on %s: %w", col, t, err)
 	}
 	next := max + 1
+	var now int64
+	if dryRun {
+		now = s.autoIncrementNext(ctx, t)
+	}
 	if !dryRun {
 		alter := fmt.Sprintf("ALTER TABLE %s AUTO_INCREMENT = %d", qualify(t.Schema, t.Name), next)
 		if _, err := s.db.ExecContext(ctx, alter); err != nil {
 			return res, fmt.Errorf("mysql: set %s AUTO_INCREMENT to %d: %w", t, next, err)
 		}
 	}
-	res.Columns = append(res.Columns, engine.SequenceColumnReseed{Column: col, Max: max, SetTo: next})
+	res.Columns = append(res.Columns, engine.SequenceColumnReseed{Column: col, Max: max, SetTo: next, Next: now})
 	return res, nil
 }
+
+// autoIncrementNext reads the table's AUTO_INCREMENT counter (0 when it can't be read).
+// SHOW CREATE TABLE shows the live counter; information_schema.TABLES may be cached for
+// up to a day on 8.0. No AUTO_INCREMENT= clause means nothing was ever inserted: 1.
+func (s *Sink) autoIncrementNext(ctx context.Context, t engine.TableRef) int64 {
+	var name, ddl string
+	if err := s.db.QueryRowContext(ctx, "SHOW CREATE TABLE "+qualify(t.Schema, t.Name)).Scan(&name, &ddl); err != nil {
+		return 0
+	}
+	m := autoIncrementClause.FindStringSubmatch(ddl)
+	if m == nil {
+		return 1
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+var autoIncrementClause = regexp.MustCompile(`\) ENGINE=.*\bAUTO_INCREMENT=(\d+)`)
 
 // compile-time assertion that the Sink satisfies the capability.
 var _ engine.SequenceReseeder = (*Sink)(nil)

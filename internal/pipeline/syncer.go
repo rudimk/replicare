@@ -80,6 +80,14 @@ type Syncer struct {
 	GuardTriggers bool
 	// IndexBuild tunes each index build's session (memory, parallel workers).
 	IndexBuild engine.IndexBuildOptions
+	// Selection is the sync's table selection, and Selected every table it matched at
+	// start (with or without a key): the new-table watch compares the source with them.
+	Selection engine.Selection
+	Selected  []engine.TableRef
+	// OpenWorkers opens the copy pool's connection pairs. When set, Workers starts
+	// empty, the pool is opened when a copy or a reseed needs it, and closed again once
+	// the sync streams (unless apply_concurrency uses it); see workers.go.
+	OpenWorkers func(ctx context.Context) ([]copy.Worker, error)
 	// OpenSink opens a new connection to this target. The index rebuilder runs on two of
 	// its own (one builds, one reads progress), since a build can take hours and streaming
 	// keeps the existing ones busy. Nil disables the rebuilder.
@@ -187,6 +195,12 @@ type Syncer struct {
 
 	// progress accumulates streaming passes for the minute-by-minute progress line.
 	progress streamProgress
+	// workersMu guards Workers while it is opened and closed on demand; workersOpened
+	// says ensureWorkers opened it (so DropWorkers may close it); replicaOn says the
+	// target connections run in replica mode, which new copy connections must too.
+	workersMu     sync.Mutex
+	workersOpened bool
+	replicaOn     bool
 	// act is the source-activity record behind "last change copied" and the quiet-source
 	// warning (activity.go).
 	act activityState
@@ -202,10 +216,17 @@ type Syncer struct {
 // install is idempotent, the copy resumes from its checkpoints, and a component
 // already cut over is re-copied only where progress says it is unfinished — so a
 // restart mid-bringup continues cleanly.
-func (s *Syncer) Bringup(ctx context.Context) error {
-	if len(s.Workers) == 0 {
+func (s *Syncer) Bringup(ctx context.Context) (err error) {
+	if len(s.Workers) == 0 && s.OpenWorkers == nil {
 		return fmt.Errorf("syncer %s: no copy workers", s.Name)
 	}
+	// The copy pool is opened only if a component needs copying, and closed once every
+	// component streams (workers.go).
+	defer func() {
+		if err == nil {
+			s.idleWorkers(ctx)
+		}
+	}()
 	// Before anything is written to the target: keep its own triggers from firing on
 	// replicare's writes (replica mode, or switched off and saved).
 	if err := s.guardTargetTriggers(ctx); err != nil {
@@ -336,6 +357,9 @@ func (s *Syncer) copyAndCutover(ctx context.Context, comp engine.Component) erro
 	//
 	// First, take the target's plain indexes down for the tables this run copies, before
 	// the size measurer starts (it shares the primary connection this uses).
+	if err := s.ensureWorkers(ctx); err != nil {
+		return err
+	}
 	s.deferIndexesForComponent(ctx, comp)
 	stopSizes := s.measureSizesWhileCopying(ctx)
 	s.recordEvent(ctx, state.Event{Sync: s.Name, Target: string(s.Target), Level: "INFO",

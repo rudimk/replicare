@@ -146,7 +146,7 @@ type candidate struct {
 // listCandidateTables returns all ordinary/partitioned tables in user schemas,
 // excluding system schemas and (on PG10+) partition children, which are copied
 // via their parent.
-func listCandidateTables(ctx context.Context, conn *pgx.Conn, version int) ([]candidate, error) {
+func listCandidateTables(ctx context.Context, conn pgQuerier, version int) ([]candidate, error) {
 	relkinds := "'r'"
 	notChild := ""
 	if version >= pg100000 {
@@ -333,4 +333,34 @@ ORDER BY con.conrelid, con.conname`
 		}
 	}
 	return rows.Err()
+}
+
+var _ engine.TableLister = (*Source)(nil)
+
+// ListTables implements engine.TableLister: the candidate tables introspection lists,
+// filtered by the selection, under the bounded-read time limit.
+func (s *Source) ListTables(ctx context.Context, sel engine.Selection) ([]engine.TableRef, error) {
+	if err := s.requireConn(); err != nil {
+		return nil, err
+	}
+	version, err := serverVersion(ctx, s.conn)
+	if err != nil {
+		return nil, err
+	}
+	var refs []engine.TableRef
+	err = inBoundedRead(ctx, s.conn, func(tx pgx.Tx) error {
+		cands, err := listCandidateTables(ctx, tx, version)
+		if err != nil {
+			return err
+		}
+		refs = make([]engine.TableRef, len(cands))
+		for i, c := range cands {
+			refs[i] = c.ref
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return selectTables(refs, sel)
 }

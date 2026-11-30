@@ -1319,7 +1319,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 9,
+        "w": 6,
         "x": 0,
         "y": 32
       },
@@ -1382,8 +1382,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 8,
-        "x": 9,
+        "w": 6,
+        "x": 6,
         "y": 32
       },
       "id": 61,
@@ -1466,8 +1466,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 7,
-        "x": 17,
+        "w": 6,
+        "x": 12,
         "y": 32
       },
       "id": 62,
@@ -1512,6 +1512,85 @@
           },
           "editorMode": "code",
           "expr": "max by (sync, target) (replicare_source_longest_quiet_seconds{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Tables created since the sync started",
+      "description": "Tables created on the source after the sync started that its selection matches. They are not replicated until the daemon restarts, which copies them and then streams them. Checked every 5 minutes; the logs say which ones (sync.new_tables). Blank when the check doesn't run (Redis, or the sync has no table yet).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 32
+      },
+      "id": 64,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "Not checked",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "None",
+                  "color": "green",
+                  "index": 0
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (sync, target) (replicare_tables_not_replicated{sync=~\"$sync\", target=~\"$target\"})",
           "legendFormat": "{{sync}} → {{target}}",
           "range": false,
           "instant": true,

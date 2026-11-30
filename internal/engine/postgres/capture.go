@@ -58,14 +58,31 @@ func (s *Source) installCapture(ctx context.Context, tables []engine.TableRef, o
 	if err != nil {
 		return err
 	}
-	for i, ref := range tables {
+	colsOf := make(map[engine.TableRef][]captureCol, len(tables))
+	for _, ref := range tables {
 		tbl, ok := introspected[ref]
 		if !ok {
 			return fmt.Errorf("postgres: install capture: table %s not found on source", ref)
 		}
-		cols := captureColsFor(tbl)
+		if cols := captureColsFor(tbl); len(cols) > 0 {
+			colsOf[ref] = cols
+		}
+	}
+	// Tables whose capture is already exactly right are left alone: one catalog read
+	// instead of about ten round trips per table (capture_current.go). When that read
+	// fails, every table is installed as before.
+	inPlace, err := s.capturesInPlace(ctx, colsOf, origin)
+	if err != nil {
+		inPlace = nil
+	}
+	for i, ref := range tables {
+		cols := colsOf[ref]
 		if len(cols) == 0 {
 			// No usable key — cannot capture; skip (pre-flight warns).
+			continue
+		}
+		if inPlace[ref] {
+			engine.ReportCaptureProgress(ctx, i+1, len(tables))
 			continue
 		}
 		if err := s.installOneRetrying(ctx, ref, cols, origin, version); err != nil {
@@ -149,6 +166,7 @@ func (s *Source) installOneRetrying(ctx context.Context, ref engine.TableRef, co
 // expected (captureTriggerCurrent) — so a restart of an already-installed source takes
 // no lock on any user table at all.
 func (s *Source) installOne(ctx context.Context, ref engine.TableRef, cols []captureCol, origin bool, version int) error {
+	installOneCalls.Add(1)
 	tx, err := s.conn.Begin(ctx)
 	if err != nil {
 		return err

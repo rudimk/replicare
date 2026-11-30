@@ -165,28 +165,55 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 
 	// Copy worker pool: parallel chunks come from having several Source/Sink
 	// pairs (a Source/Sink is not concurrency-safe). Sized by the source cap,
-	// bounded to at least one and to the target cap.
+	// bounded to at least one and to the target cap. Opened only when a copy or a
+	// reseed needs it, and closed once the sync streams (pipeline/workers.go).
 	poolN := workerCount(tuning.Pool)
-	d.logStage(ctx, name, targetName, fmt.Sprintf("connected (%s); opening %d copy connection pairs", since(stage), poolN))
-	workers := make([]copy.Worker, 0, poolN)
-	for i := 0; i < poolN; i++ {
-		ws, err := d.openSource(ctx, eng, srcEp, connName("worker"), &closers)
-		if err != nil {
-			return fail(fmt.Errorf("connect copy source: %w", err))
-		}
-		wk, err := d.openSink(ctx, eng, tgtEp, connName("worker"), &closers)
-		if err != nil {
-			return fail(fmt.Errorf("connect copy target: %w", err))
-		}
-		if clusterMode {
-			if err := enableClusterReads(ws, srcNodeID); err != nil {
-				return fail(err)
+	d.logStage(ctx, name, targetName, fmt.Sprintf("connected (%s); the %d copy connection pairs open when a copy needs them", since(stage), poolN))
+	openWorkers := func(ctx context.Context) ([]copy.Worker, error) {
+		ws := make([]copy.Worker, 0, poolN)
+		failed := func(err error) ([]copy.Worker, error) {
+			for _, w := range ws {
+				_ = w.Src.Close(context.Background())
+				_ = w.Sink.Close(context.Background())
 			}
-			if err := enableOriginMarking(wk, tgtNodeID); err != nil {
-				return fail(err)
+			return nil, err
+		}
+		for i := 0; i < poolN; i++ {
+			src, err := eng.NewSource(engine.Named(srcEp.Conn.ConnConfig(), connName("worker")))
+			if err == nil {
+				err = src.Connect(ctx)
+			}
+			if err != nil {
+				return failed(fmt.Errorf("connect copy source: %w", err))
+			}
+			sk, err := eng.NewSink(engine.Named(tgtEp.Conn.ConnConfig(), connName("worker")))
+			if err == nil {
+				err = sk.Connect(ctx)
+			}
+			if err != nil {
+				_ = src.Close(context.Background())
+				return failed(fmt.Errorf("connect copy target: %w", err))
+			}
+			ws = append(ws, copy.Worker{Src: src, Sink: sk})
+			if clusterMode {
+				if err := enableClusterReads(src, srcNodeID); err != nil {
+					return failed(err)
+				}
+				if err := enableOriginMarking(sk, tgtNodeID); err != nil {
+					return failed(err)
+				}
+			}
+			// Engines that filter copy reads by the selection (Redis: a key-glob SCAN)
+			// need each copy source to hold the sync's selection before the copy layer
+			// introspects it per table (first write wins). Only those engines: for
+			// Postgres and MySQL it would be a full re-read of the schema per connection.
+			if h, ok := src.(engine.CopySelectionHolder); ok && h.HoldsCopySelection() {
+				if _, err := src.Introspect(ctx, sel); err != nil {
+					return failed(fmt.Errorf("introspect copy source: %w", err))
+				}
 			}
 		}
-		workers = append(workers, copy.Worker{Src: ws, Sink: wk})
+		return ws, nil
 	}
 
 	// Pre-flight for the topo-ordered components; refuse to start if blocked.
@@ -205,21 +232,6 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 	}
 	d.logStage(ctx, name, targetName, fmt.Sprintf("target: %s (%s); running pre-flight",
 		tablesWord(len(tgtSchema.Tables)), since(stage)))
-	// Prime every copy-worker source with the SYNC selection, for engines that filter
-	// by selection at copy-read time (Redis: key-glob SCAN): each worker must hold the
-	// real selection before the copy layer's later per-table column probe introspects it
-	// with a table-ref selection (first-write-wins; otherwise a Redis worker would filter
-	// its SCAN by the unit ref and copy nothing). Only those engines: for Postgres and
-	// MySQL it was a full re-read of the schema per copy connection, minutes of silent
-	// start-up on a large schema over a slow link, for nothing.
-	for _, w := range workers {
-		if h, ok := w.Src.(engine.CopySelectionHolder); !ok || !h.HoldsCopySelection() {
-			continue
-		}
-		if _, err := w.Src.Introspect(ctx, sel); err != nil {
-			return fail(fmt.Errorf("introspect copy source: %w", err))
-		}
-	}
 	srcVer, err := source.ServerVersion(ctx)
 	if err != nil {
 		return fail(fmt.Errorf("source version: %w", err))
@@ -254,7 +266,9 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 		Source:           source,
 		Sink:             sink,
 		Target:           engine.TargetID(targetName),
-		Workers:          workers,
+		OpenWorkers:      openWorkers,
+		Selection:        sel,
+		Selected:         tableRefs(srcSchema),
 		Store:            d.store,
 		Tel:              d.tel,
 		Components:       report.Components,
@@ -287,7 +301,8 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 		}
 		return s, nil
 	}
-	return syncer, cleanup, nil
+	// Closing the sync also closes the copy pool, if a copy or a reseed left it open.
+	return syncer, func() { syncer.DropWorkers(context.Background(), "the sync stopped"); cleanup() }, nil
 }
 
 // enableOriginMarking switches a cluster member's sink to origin-marking so its
@@ -401,4 +416,13 @@ func meshBlockDetail(findings []engine.Finding) string {
 		}
 	}
 	return b.String()
+}
+
+// tableRefs lists the tables an introspection found.
+func tableRefs(sc *engine.Schema) []engine.TableRef {
+	out := make([]engine.TableRef, len(sc.Tables))
+	for i, t := range sc.Tables {
+		out[i] = t.Ref
+	}
+	return out
 }

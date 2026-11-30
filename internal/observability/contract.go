@@ -131,6 +131,8 @@ const (
 	MetricChangesCopiedTotal = "replicare_changes_copied_total"
 	MetricSourceQuiet        = "replicare_source_quiet"
 	MetricSourceLongestQuiet = "replicare_source_longest_quiet_seconds"
+	// MetricTablesNotReplicated: tables created after the sync started (0.12.0).
+	MetricTablesNotReplicated = "replicare_tables_not_replicated"
 )
 
 // Metrics is the full metric registry. M6 asserts the running registry matches.
@@ -180,6 +182,7 @@ var Metrics = []Metric{
 	{MetricLastChangeCopied, Gauge, "When the sync last copied a change to the target (Unix seconds; absent until it first does)", []string{LabelSync, LabelTarget}},
 	{MetricChangesCopiedTotal, Counter, "Changes copied to the target while streaming (rows written or deleted)", []string{LabelSync, LabelTarget}},
 	{MetricSourceQuiet, Gauge, "1 while no change has arrived from the source for longer than usual although the sync is caught up, else 0; absent while the warning is off or there is under a day of history", []string{LabelSync, LabelTarget}},
+	{MetricTablesNotReplicated, Gauge, "Tables the sync's selection matches now that it does not replicate, because they were created after it started (a restart adds them)", []string{LabelSync, LabelTarget}},
 	{MetricSourceLongestQuiet, Gauge, "The longest spell with no changes from the source in the last 7 days, before the current one (seconds; absent until a day of history)", []string{LabelSync, LabelTarget}},
 	{MetricCatchupETA, Gauge, "Estimated seconds until the target's delta backlog is cleared at its current rate of shrinking (0: caught up; -1: not shrinking or target down)", []string{LabelSync, LabelTarget}},
 }
@@ -299,6 +302,12 @@ const (
 	// EventActivityError: the source-activity record could not be read or written in the
 	// state store (retried; "last change copied" and the quiet warning may lag meanwhile).
 	EventActivityError = "source.activity_error"
+	// EventCopyConnections: the copy pool's connections were opened for a copy or a
+	// reseed, or closed once the sync streams again.
+	EventCopyConnections = "copy.connections"
+	// EventNewTables: tables the selection matches were created (or dropped) after the
+	// sync started; a restart picks them up.
+	EventNewTables = "sync.new_tables"
 	// EventCheckProgress: once a minute while a check compares a table, how far it is.
 	EventCheckProgress = "check.progress"
 	// EventCheckSummary: once a minute while the regular check works, how many tables

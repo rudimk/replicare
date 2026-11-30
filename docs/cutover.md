@@ -31,7 +31,10 @@ the applications take to move. With a small backlog, that's usually a minute or 
 
 ## Before the day
 
-Each of these is something `replicare` reports, so each can be checked well ahead:
+Each of these is something `replicare` reports, so each can be checked well ahead.
+[`replicare cutover check <config> --sync forward`](cli.md#cutover-check-config---sync-name---target-name---watch-dur---json)
+checks them all at once(1 to 4, 5's tables without a key, 7 and 8) and gives the command for each
+step left; it only reads, so it can be run as often as needed:
 
 1. **Every table is streaming.** `replicare status` shows `streaming` for each one, and nothing
    still copying.
@@ -79,8 +82,9 @@ Each of these is something `replicare` reports, so each can be checked well ahea
    that was missed fails loudly instead of writing changes that never reach *new*. A transaction
    already open on *old* still counts: let it finish.
 2. **Wait until `forward`'s backlog is 0 and stays there**, in `replicare status` or the
-   `replicare_delta_backlog_rows` metric. Optionally, run
-   `replicare verify <config> --sync forward` once more.
+   `replicare_delta_backlog_rows` metric. `replicare cutover check <config> --sync forward` says
+   READY once nothing is waiting, and whether rows are still being written to the selected tables
+   on *old*. Optionally, run `replicare verify <config> --sync forward` once more.
 3. **Pause `forward`**(`enabled: false`) and restart the daemon(with Helm, change the values and
    upgrade). This comes before step 4: running both directions at once would send every change round
    in a loop, which is why the config refuses it. The restart also switches *new*'s own triggers

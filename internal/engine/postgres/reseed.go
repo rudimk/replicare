@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/rudimk/replicare/internal/engine"
 )
 
@@ -69,19 +71,50 @@ func (s *Sink) ReseedSequences(ctx context.Context, t engine.TableRef, dryRun bo
 		var max int64
 		q := fmt.Sprintf(`SELECT COALESCE(MAX(%s), 0) FROM %s`,
 			quoteIdentifier(o.col), qualifyTable(t))
-		if err := s.conn.QueryRow(ctx, q).Scan(&max); err != nil {
+		// A dry run is a check (cutover check, plan) and runs under the server's time limit
+		// for reads; the reseed itself must finish, so it has none.
+		read := func(tx pgx.Tx) error { return tx.QueryRow(ctx, q).Scan(&max) }
+		var err error
+		if dryRun {
+			err = inBoundedRead(ctx, s.conn, read)
+		} else {
+			err = s.conn.QueryRow(ctx, q).Scan(&max)
+		}
+		if err != nil {
 			return res, fmt.Errorf("postgres: max(%s) on %s: %w", o.col, t, err)
 		}
 		next := max + 1
+		var now int64
+		if dryRun {
+			now = s.sequenceNext(ctx, o.seq)
+		}
 		if !dryRun {
 			// is_called=false → the next nextval() returns exactly `next`.
 			if _, err := s.conn.Exec(ctx, `SELECT setval($1::regclass, $2, false)`, o.seq, next); err != nil {
 				return res, fmt.Errorf("postgres: setval %s to %d: %w", o.seq, next, err)
 			}
 		}
-		res.Columns = append(res.Columns, engine.SequenceColumnReseed{Column: o.col, Max: max, SetTo: next})
+		res.Columns = append(res.Columns, engine.SequenceColumnReseed{Column: o.col, Max: max, SetTo: next, Next: now})
 	}
 	return res, nil
+}
+
+// sequenceNext reads the value a sequence issues next (0 when it can't be read, for
+// example without SELECT or USAGE on it). seq is pg_get_serial_sequence's quoted name.
+// last_value/is_called work on every version; a step other than 1 is ignored, which only
+// matters for a sequence that counts down.
+func (s *Sink) sequenceNext(ctx context.Context, seq string) int64 {
+	var last int64
+	var called bool
+	if err := inBoundedRead(ctx, s.conn, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT last_value, is_called FROM "+seq).Scan(&last, &called)
+	}); err != nil {
+		return 0
+	}
+	if called {
+		return last + 1
+	}
+	return last
 }
 
 // compile-time assertion that the Sink satisfies the capability.

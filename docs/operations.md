@@ -33,7 +33,11 @@ Every sync goes through the same five stages, in order:
 Before pointing `replicare` at a production source, we'd recommend working through this list. Most
 of the items are information to gather(sizing, traffic, quiet windows), while a few have to be true
 before starting. Run the queries on the source unless stated otherwise. `replicare validate <config>`
-then checks the rest(types, foreign-key loops, keys) and reports anything that would block.
+then checks the rest(types, foreign-key loops, keys) and reports anything that would block, and
+[`replicare plan <config>`](cli.md#plan-config---sync-name---json) goes further: with the sync still
+paused, it says what starting it would do(the copy left, capture and its privileges, the target's
+indexes dropped and rebuilt, the target's triggers switched off, the connections opened on each end)
+and what would stop it.
 
 ### Postgres
 
@@ -655,7 +659,7 @@ Each sync has its own `tuning:` block, with these knobs:
 | `apply_concurrency` | How many connection pairs apply changes at once in each pass. `1` applies one group of linked tables after another; anything higher runs independent groups side by side, and lets a group of several tables apply them in parallel, across the copy-worker pool. Raise it when several tables backlog at once. | 1 |
 | `retention.max_age` | Cap on the age of the oldest unconsumed delta before a lagging target is reseeded. | 24h |
 | `retention.max_bytes` | Cap on the delta table's on-disk size before a reseed. | off |
-| `pool.max_source_connections` / `pool.max_target_connections` | Connection caps; the copy worker pool is sized from these. | 4 each |
+| `pool.max_source_connections` / `pool.max_target_connections` | Connection caps; the copy worker pool is sized from these. The pool's connections are open only while there's something to copy(a first copy, a reseed) and are closed once the sync streams, unless `apply_concurrency` is above 1, which applies over them. | 4 each |
 
 The defaults favour low source pressure. For more throughput, raise the pool caps and shorten
 `drain_interval`; to reduce re-read load under heavy churn, lengthen `drain_interval` instead.
@@ -926,6 +930,7 @@ table exactly.
 | `replicare_last_change_copied_timestamp_seconds` | gauge | `sync`, `target` | When the sync last copied a change to the target(Unix seconds), kept across restarts. Absent until it first does. Postgres and MySQL. |
 | `replicare_source_quiet` | gauge | `sync`, `target` | `1` while no change has arrived for longer than usual although the target is caught up(see [`quiet_warning`](configuration.md#warning-when-the-source-goes-quiet-quiet_warning)), else `0`. Absent while the warning is off or there's under a day of history. |
 | `replicare_source_longest_quiet_seconds` | gauge | `sync`, `target` | The longest spell without changes from the source in the last 7 days, before the current one. The quiet warning fires at twice this, or `quiet_warning.minimum`, whichever is longer. Absent until there's a day of history. |
+| `replicare_tables_not_replicated` | gauge | `sync`, `target` | Tables the selection matches that were created on the source after the sync started, so aren't replicated until the daemon restarts(see `sync.new_tables`). Checked every 5 minutes; absent until the first check, and on Redis. Postgres and MySQL. |
 | `replicare_replication_lag_seconds` | gauge | `sync`, `target`, `table`, `component` | Replication lag, the age of the oldest unconsumed delta(`0` when caught up). |
 | `replicare_delta_backlog_rows` | gauge | `sync`, `target`, `table`, `component` | Unconsumed delta rows(the queue depth). |
 | `replicare_delta_backlog_bytes` | gauge | `sync`, `target`, `table`, `component` | Estimated unconsumed delta bytes. |
@@ -999,6 +1004,8 @@ field to grep / alert on:
 | `sync.starting` | INFO | a start-up stage of a sync: connecting, opening the copy connections, reading the source's and the target's tables(with how many and how long it took), running pre-flight |
 | `preflight.finding` | INFO, WARN or ERROR | one finding of the start-up compatibility check, at its own level |
 | `sync.tables_selected` | INFO, WARN or ERROR | how many tables the sync replicates; WARN naming the tables skipped for having no primary key or unique key; ERROR when it replicates nothing, saying whether the selection matched no table or none had a key |
+| `sync.new_tables` | WARN | the selection matches tables created on the source after the sync started, named; they're replicated once the daemon restarts(copied, then streamed). Also names tables the sync started with that no longer exist. Checked a minute after streaming starts and every 5 minutes after, logged when the list changes and once an hour while it lasts |
+| `copy.connections` | INFO | the copy connection pairs were opened for a copy, or closed once the sync streams(they stay open with `apply_concurrency` above 1, which applies over them) |
 | `sync.start_failed` | ERROR | the sync failed to start, or stopped while streaming, with the cause; it starts again after a wait that doubles from 30 seconds up to 10 minutes, and the other syncs keep running |
 | `capture.installing` | INFO | capture is being installed, one table at a time, with how many are done every 15 seconds |
 | `copy.progress` | INFO | every minute during the initial copy: tables done, rows copied against the estimate, the share of the work done and the ETA |
@@ -1373,6 +1380,11 @@ ungraceful kill replays at-least-once and converges idempotently. The exception 
 tables linked in a loop that hasn't finished its initial copy: it has no checkpoint until every
 table in it is done, so a restart copies it again from the start(see
 [Watching a big first copy](#watching-a-big-first-copy)).
+
+A restart doesn't reinstall capture on tables that already have it: one catalog query compares each
+table's trigger, function, change queue and settings with what this version installs, and only the
+tables that differ are installed again, each with the short lock wait. A table whose capture is in
+place costs nothing, and its own table is never locked.
 
 One daemon can run Postgres, MySQL and Redis syncs side by side(each sync stays single-engine). A
 Redis sync only checkpoints a coarse phase(snapshot-complete per unit, with no resumable SCAN

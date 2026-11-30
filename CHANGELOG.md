@@ -4,6 +4,52 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0]
+
+- **New: `replicare plan`.** Before a sync is switched on, it says what starting it would do and
+  what would stop it, without changing anything:
+  - the tables the selection matches, and those skipped for having no key;
+  - every schema difference between source and target, those that block the start first;
+  - capture: how many tables have it, how many would get it, and any missing privilege that would
+    stop the install;
+  - the copy left to do(tables, rows and size from the source's own statistics), and which large
+    tables are read in storage order;
+  - the target's plain indexes dropped before the copy and built again after, with the command to
+    build them by hand;
+  - the target's own triggers: skipped in replica mode, switched off while the sync runs(with the
+    statement and the command that switch them back on), or blocking the start;
+  - the connections it opens on each end, against what each server allows and has in use.
+
+  Paused syncs are planned too. Exit code `1` when something blocks.
+- **New: `replicare cutover check`.** Whether a target is ready to take over from its source, and
+  what is left to do, each step with its exact command: every table streaming, no changes waiting,
+  writes stopped on the source, every table matching the source, no checks waiting, indexes all
+  built again, the target's own triggers to switch back on, counters behind the data
+  (`reseed-sequences`), and for the way back, its capture on the target. Read-only; exit code `0`
+  when ready.
+- **New: `replicare support-bundle`.** One `.tar.gz` to attach when asking for help: the config with
+  its secrets replaced, `doctor`'s report, the state store's view and the recent events of each
+  sync. Values from the replicated tables(keys in messages, a database error's detail, other
+  sessions' statements, copy positions) are left out. `--out -` writes it to standard output, for
+  `kubectl exec`.
+- **New: a warning about tables created after the sync started.** A sync replicates the tables
+  its selection matched when it started; one created later was silently left out until a restart.
+  Every 5 minutes each sync now compares the selection with the source's tables and logs a
+  `sync.new_tables` WARN naming any new ones(and any that no longer exist), with a new
+  `replicare_tables_not_replicated` metric and a "Tables created since the sync started" panel in
+  the dashboard's "Source activity" row. Re-import the dashboard to get it. Postgres and MySQL.
+- **Changed: the copy connections are open only while there's something to copy.** Each sync used
+  to keep its copy pool(by default 4 connection pairs per target) open for as long as it ran, idle
+  once it streamed. They now open when a copy or reseed starts and close once the sync streams
+  (`copy.connections` in the logs), unless `apply_concurrency` is above 1, which applies over them.
+- **Changed: a restart doesn't reinstall capture that's already in place.** Each restart used to
+  check every table one at a time, several round trips each(minutes on hundreds of tables over a
+  slow link). One catalog query now compares every table's trigger, function, change queue and
+  settings with what this version installs; only tables that differ are installed again.
+- **Changed: `reseed-sequences --dry-run` reads the counter too**, so a dry run says whether each
+  counter is behind the data. Its read of the largest value runs under a 30-second limit the server
+  enforces.
+
 ## [0.11.0]
 
 - **New: `replicare doctor`.** One read-only command that answers "is `replicare` fine, and if

@@ -408,6 +408,10 @@ type SequenceColumnReseed struct {
 	Column string
 	Max    int64 // current MAX(column) on this endpoint; 0 when the table is empty
 	SetTo  int64 // the NEXT value the counter will issue after the reseed (Max+1, or 1)
+	// Next is, in a dry run, the value the counter would issue next right now (0: could
+	// not be read). Next <= Max means the counter is behind: the next insert that takes
+	// a value from it collides with a row already there.
+	Next int64
 }
 
 // SequenceReseedResult is one table's reseed outcome. Columns is empty when the table
