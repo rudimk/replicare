@@ -149,7 +149,7 @@ func restoreTarget(ctx context.Context, cfg *config.Config, sync *config.Sync, t
 			ParallelWorkers:    sync.DeferIndexes.ParallelWorkers,
 		},
 		Open: func(ctx context.Context) (engine.Sink, error) {
-			s, err := eng.NewSink(ep.Conn.ConnConfig())
+			s, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName("indexes", sync.Name, string(target))))
 			if err != nil {
 				return nil, err
 			}

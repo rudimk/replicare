@@ -4,6 +4,48 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0]
+
+- **New: `replicare doctor`.** One read-only command that answers "is `replicare` fine, and if
+  data isn't arriving, why not?" for every enabled sync at once:
+  - whether a daemon is running the sync and its passes are finishing;
+  - whether capture is in place on every table, including database or role settings that put
+    sessions in replica mode, which skips triggers;
+  - the changes waiting for each target;
+  - when the last change was copied, and whether that's unusual;
+  - whether the source is being written right now(it watches the write counters for 20 seconds);
+  - sessions waiting for locks, connections in use, and unread replication slots on both ends;
+  - the warnings of the last hour.
+
+  It prints a one-line verdict per sync, then what it found, most serious first; `--json` gives
+  the facts behind it. It reads only catalogs, statistics and change queues that hold rows, so it's
+  quick on a large schema. The database checks are for Postgres for now.
+- **New: a warning when the source goes quiet.** Each sync keeps a week of history of how many
+  changes it copies, in the state store. While the target is caught up, a `source.quiet` WARN is
+  logged when nothing has arrived for longer than both 30 minutes and twice the longest quiet
+  spell of the last week, repeated every 30 minutes, with `source.active` when changes return. It's
+  on by default for Postgres and MySQL syncs(`quiet_warning`, see the configuration reference),
+  needs a day of history first, and adds no load on either database. Before this, a source whose
+  writers had stopped for hours read "caught up, nothing waiting" everywhere.
+- **New: "last change copied".** `status` shows, per target, when the last change was copied and to
+  which table, and once there's a day of history, what's usual for that source. The `stream.progress`
+  line says it too once nothing has arrived for a minute. New metrics:
+  `replicare_last_change_copied_timestamp_seconds`, `replicare_changes_copied_total`,
+  `replicare_source_quiet` and `replicare_source_longest_quiet_seconds`, shown in a new "Source
+  activity" row on the dashboard. Re-import the dashboard to get it.
+- **New: every `replicare` connection carries a name**, so the database's own list of sessions says
+  which are `replicare`'s and what each does: `replicare/<what it does>/<sync>/<target>`, for example
+  `replicare/stream/…` for streaming, `replicare/worker/…` for the copy and apply pool,
+  `replicare/background/…` for the monitor and checks, `replicare/lock/<sync>` and
+  `replicare/state` on the state store. On Postgres it's `application_name`(set after connecting,
+  so old servers without it still connect); on MySQL the `program_name` connection attribute. A
+  name already set in the connection's parameters is kept.
+- **Fixed: the dashboard showed changes flowing after they had stopped.** The throughput gauge only
+  changed on a pass that copied something, so once the source stopped it kept showing the last busy
+  pass's rate, and "Inflow vs drain" showed a steady flow. A pass that copies nothing now sets it to
+  `0`, and "Inflow vs drain" is now drawn from the new `replicare_changes_copied_total`.
+- State store schema version 10(a new `activity` table); it's added in place when the daemon starts.
+
 ## [0.10.4]
 
 - **Fixed: with four or more syncs running, every sync stopped.** Each running sync holds a lock in

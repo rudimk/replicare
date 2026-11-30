@@ -121,6 +121,15 @@ type Syncer struct {
 	// Neither check compares them: rows another job wrote look extra here, and
 	// repairing them would delete them.
 	CheckShared map[engine.TableRef]bool
+	// Activity records how many changes are copied, and when the last one was, in the
+	// state store (internal/activity): "last change copied" in status and on the
+	// dashboard. Off for engines whose passes copy everything each time (Redis).
+	Activity bool
+	// QuietWarning warns when no change arrives from the source for longer than usual
+	// while the target is caught up (needs Activity); QuietMinimum is the shortest quiet
+	// spell warned about (activity.DefaultMinimum when 0).
+	QuietWarning bool
+	QuietMinimum time.Duration
 
 	// Heartbeat, if set, is called whenever streaming makes progress — after each pass
 	// (success or handled error), and inside a pass as work completes (a table's apply
@@ -178,6 +187,9 @@ type Syncer struct {
 
 	// progress accumulates streaming passes for the minute-by-minute progress line.
 	progress streamProgress
+	// act is the source-activity record behind "last change copied" and the quiet-source
+	// warning (activity.go).
+	act activityState
 	// monitorOn is set while the streaming monitor runs (startMonitor): it then reads the
 	// backlog, lag and sizes on connections of its own, and the passes don't.
 	monitorOn atomic.Bool

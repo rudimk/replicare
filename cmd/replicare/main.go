@@ -33,6 +33,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "verify":
 		return runVerify(args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr)
 	case "run":
 		return runDaemon(args[1:], stdout, stderr)
 	case "capture":
@@ -67,6 +69,7 @@ Commands:
   run <config>          Run the daemon: all syncs until SIGINT/SIGTERM
   status <config>       Report phase, lag, live counts, delta backlog, events
   verify <config>       Read-only source<->target convergence spot-check
+  doctor <config>       Is replicare fine, and if data isn't arriving, why not? (read-only; --sync, --watch, --json)
   capture ... <config>  Install or remove source-side CDC capture
   reseed <config>       Flag a target for re-copy (--sync, --target)
   indexes restore <config>  Build again now the target indexes taken down for an initial copy (--sync, --target)

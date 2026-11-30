@@ -160,3 +160,30 @@ func TestEstimateRowsIntegration(t *testing.T) {
 		t.Errorf("estimate = %d, want roughly 3", n)
 	}
 }
+
+// TestConnectNamesConnectionIntegration: a named connection shows its name as the
+// program_name connection attribute on both the 5.7 source and the 8.x target.
+func TestConnectNamesConnectionIntegration(t *testing.T) {
+	if !integration(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	want := engine.ConnName("stream", "orders", "dst")
+	for name, cc := range map[string]engine.ConnConfig{"source": srcCfg(), "target": tgtCfg()} {
+		src := &Source{cfg: engine.Named(cc, want)}
+		if err := src.Connect(ctx); err != nil {
+			t.Fatalf("%s: connect: %v", name, err)
+		}
+		var got string
+		err := src.db.QueryRowContext(ctx, `SELECT ATTR_VALUE FROM performance_schema.session_connect_attrs
+			WHERE PROCESSLIST_ID = CONNECTION_ID() AND ATTR_NAME = 'program_name'`).Scan(&got)
+		_ = src.Close(context.Background())
+		if err != nil {
+			t.Fatalf("%s: read connection attributes: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s: program_name = %q, want %q", name, got, want)
+		}
+	}
+}

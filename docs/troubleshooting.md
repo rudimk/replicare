@@ -35,6 +35,37 @@ To fix it, create the missing type / extension on the target, or widen the targe
 that the pair is compatible, then re-run `validate`. Narrowings that are risky but allowed(for
 example `int8→int4`) are only warnings, not blocks, but they're still worth heeding.
 
+## No new data is arriving on the target
+
+Run [`replicare doctor`](cli.md#doctor-config---sync-name---watch-dur---json) first. It answers in
+one line which of these it is:
+
+1. **`replicare` is behind**: changes are waiting on the source and the oldest has waited minutes.
+   The lag and backlog panels show whether it's catching up; `stream.progress` and
+   `stream.pass_error` in the logs say what each pass is doing.
+2. **No daemon is running the sync**, or **passes aren't finishing**. The logs say why
+   (`sync.start_failed`, `stream.pass_error`).
+3. **Changes on the source aren't being captured**: a capture trigger is missing or switched off,
+   or sessions write in replica mode, which skips triggers. Restarting the sync puts its triggers
+   back.
+4. **`replicare` is caught up and the source isn't changing.** Nothing is waiting, and nothing was
+   written to the tables the sync reads while `doctor` watched. The problem is upstream: whatever
+   writes to the source has stopped. `doctor` and the `source.quiet` warning say when the last
+   change was copied and what's usual.
+
+In the fourth case, two places on the source say why the writers stopped. Their own logs are the
+first. The second is the source server itself: a database that's out of disk space refuses to grow
+a table, so the next write fails, and a writer that stops on that error makes no further attempt,
+so the server can look idle rather than failing. Check the volume's free space with the database's
+host.
+
+To tell `replicare`'s sessions from the application's on a Postgres source, look at
+`application_name` in `pg_stat_activity`: every `replicare` connection is named
+`replicare/<what it does>/<sync>/<target>`, for example `replicare/stream/warehouse/dst` for
+streaming, `replicare/worker/...` for the copy and apply pool, and `replicare/background/...` for
+the monitor and checks. On MySQL the same name is the `program_name` connection attribute in
+`performance_schema.session_connect_attrs`.
+
 ## A table isn't being replicated
 
 There are two usual reasons. The first is that the table has no primary key or usable unique

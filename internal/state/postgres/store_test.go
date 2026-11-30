@@ -24,6 +24,18 @@ func TestBuildDSN(t *testing.T) {
 	}
 }
 
+// TestBuildDSNNamesSessions: state-store sessions are named replicare/state unless the
+// config names them (the lock connections do: replicare/lock/<sync>).
+func TestBuildDSNNamesSessions(t *testing.T) {
+	if dsn := buildDSN(engine.ConnConfig{Host: "h"}); !strings.Contains(dsn, "application_name=replicare/state") {
+		t.Errorf("default name missing from %q", dsn)
+	}
+	cc := engine.Named(engine.ConnConfig{Host: "h"}, engine.ConnName("lock", "orders", ""))
+	if dsn := buildDSN(cc); !strings.Contains(dsn, "application_name=replicare/lock/orders") {
+		t.Errorf("lock name missing from %q", dsn)
+	}
+}
+
 func TestBuildDSNDefaults(t *testing.T) {
 	dsn := buildDSN(engine.ConnConfig{Host: "h", Database: "d", User: "u"})
 	if !strings.Contains(dsn, "port=5432") {

@@ -48,6 +48,30 @@ type Report struct {
 	// Match is, per target, where the regular check of every table against the source
 	// stands (empty when it has not recorded anything).
 	Match []MatchStatus `json:"data_match,omitempty"`
+	// Activity is, per target, when the last change was copied and whether the source has
+	// gone quiet for longer than usual (empty until a change has been copied).
+	Activity []ActivityStatus `json:"activity,omitempty"`
+}
+
+// ActivityStatus is one target's source activity: when the last change was copied and to
+// which table, and, once there is a day of history, what is usual and whether the source
+// has been quiet for longer than that (internal/activity).
+type ActivityStatus struct {
+	Target          string    `json:"target"`
+	LastChangeAt    time.Time `json:"last_change_at"`
+	LastChangeTable string    `json:"last_change_table"`
+	LastChangeRows  int64     `json:"last_change_rows"`
+	// Judged: there is enough history to say what is usual (the fields below are set).
+	Judged bool `json:"judged"`
+	// UsualPerHour is about how many changes an hour the source sends; LongestQuiet the
+	// longest spell without changes in the last 7 days, before the current one.
+	UsualPerHour        float64 `json:"usual_changes_per_hour,omitempty"`
+	LongestQuietSeconds float64 `json:"longest_quiet_seconds,omitempty"`
+	// Quiet: no change for longer than ThresholdSeconds (the warning is on, unless the
+	// sync turned it off: WarningOff).
+	Quiet            bool    `json:"quiet"`
+	ThresholdSeconds float64 `json:"threshold_seconds,omitempty"`
+	WarningOff       bool    `json:"warning_off,omitempty"`
 }
 
 // MatchStatus sums up one target's regular check: how many tables were last found
@@ -146,6 +170,9 @@ type Reporter struct {
 	reader     Reader
 	now        func() time.Time
 	eventLimit int
+	// QuietWarning says whether a sync warns about a quiet source and the shortest quiet
+	// spell it warns about. Nil: on, with activity.DefaultMinimum.
+	QuietWarning func(sync string) (on bool, minimum time.Duration)
 }
 
 // NewReporter constructs a Reporter over the given Reader.
@@ -263,6 +290,11 @@ func (r *Reporter) Report(ctx context.Context, sync string) (Report, error) {
 		}
 		rep.Match = matchStatuses(recs)
 	}
+	act, err := r.activity(ctx, sync, cursors, now)
+	if err != nil {
+		return Report{}, err
+	}
+	rep.Activity = act
 	if cs, ok := r.reader.(state.CheckStore); ok {
 		checks, err := cs.ListChecks(ctx, sync)
 		if err != nil {

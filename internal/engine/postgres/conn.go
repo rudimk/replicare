@@ -130,7 +130,23 @@ func connect(ctx context.Context, cc engine.ConnConfig) (*pgx.Conn, error) {
 		_ = conn.Close(ctx)
 		return nil, err
 	}
+	nameSession(ctx, conn, cc)
 	return conn, nil
+}
+
+// nameSession labels the session with cc.AppName (pg_stat_activity.application_name), so
+// the database's own view of its sessions says which are replicare's and what each does.
+// It is a SET after connecting, not a connection parameter: a server older than 9.0 has
+// no application_name and would refuse the connection over it. A failed SET is ignored —
+// a label is never worth a connection — and a name the user set in params is kept.
+func nameSession(ctx context.Context, conn *pgx.Conn, cc engine.ConnConfig) {
+	if cc.AppName == "" {
+		return
+	}
+	if _, own := cc.Params["application_name"]; own {
+		return
+	}
+	_, _ = conn.Exec(ctx, "SET application_name = "+quoteLiteral(cc.AppName))
 }
 
 // applySessionGUCs pins the canonicalization GUCs on an open connection. Each is

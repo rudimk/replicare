@@ -248,5 +248,22 @@ var schemaSet = migrate.Set{
 				)`,
 			},
 		},
+		{
+			Version: 10,
+			Name:    "activity",
+			// How many changes each sync copied to each target per 5-minute slot (0.11.0),
+			// kept for about a week: what the quiet-source warning measures "usual" against.
+			// A slot with 0 changes means the sync was streaming and nothing arrived; no slot
+			// means it was not running. Additive: one new table.
+			Statements: []string{
+				`CREATE TABLE replicare_state.activity (
+					sync    text NOT NULL REFERENCES replicare_state.syncs(name) ON DELETE CASCADE,
+					target  text NOT NULL,
+					slot    timestamptz NOT NULL,
+					changes bigint NOT NULL DEFAULT 0,
+					PRIMARY KEY (sync, target, slot)
+				)`,
+			},
+		},
 	},
 }

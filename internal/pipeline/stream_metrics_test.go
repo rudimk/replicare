@@ -46,6 +46,7 @@ func TestSyncerMetricsPopulated(t *testing.T) {
 	// wires a nil-registry Telemetry that discards metrics).
 	reg := prom.New()
 	syncer.Tel = telemetry.New(reg, nil, nil, nil)
+	syncer.Activity = true
 
 	if err := syncer.Bringup(ctx); err != nil {
 		t.Fatalf("Bringup: %v", err)
@@ -72,10 +73,31 @@ func TestSyncerMetricsPopulated(t *testing.T) {
 		observability.MetricThroughputRows,        // deltas were applied
 		observability.MetricReplicationLagSeconds, // per-table lag refreshed
 		observability.MetricPhaseInfo,             // per-table phase refreshed
+		observability.MetricChangesCopiedTotal,    // changes copied, counted
+		observability.MetricLastChangeCopied,      // when the last one was
 	}
 	for _, name := range want {
 		if !metricPresent(t, reg, name) {
 			t.Errorf("metric %q not populated on scrape (emit-wiring gap)", name)
+		}
+	}
+
+	// A pass with nothing to copy sets the throughput to 0: it used to keep the last
+	// busy pass's rate, so a source that had stopped still showed a steady flow.
+	if err := syncer.StreamOnce(ctx); err != nil {
+		t.Fatalf("idle StreamOnce: %v", err)
+	}
+	fams, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range fams {
+		if f.GetName() == observability.MetricThroughputRows {
+			for _, m := range f.Metric {
+				if v := m.GetGauge().GetValue(); v != 0 {
+					t.Errorf("throughput after an idle pass = %v, want 0", v)
+				}
+			}
 		}
 	}
 }

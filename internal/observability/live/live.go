@@ -33,6 +33,18 @@ import (
 type Enricher struct {
 	cfg     *config.Config
 	timeout time.Duration
+	// Role names the connections it opens (engine.ConnName): "status", "verify",
+	// "check", … Empty = "live".
+	Role string
+}
+
+// connName is the name of a connection opened for sync (and target, on that side).
+func (e *Enricher) connName(sync, target string) string {
+	role := e.Role
+	if role == "" {
+		role = "live"
+	}
+	return engine.ConnName(role, sync, target)
 }
 
 // New builds an Enricher over a validated config. timeout bounds each individual
@@ -112,12 +124,12 @@ func replicableTables(schema *engine.Schema) []replicableTable {
 // openSource opens and connects an engine Source for an endpoint, introspecting it
 // for the selection (which also primes engine-specific selection state, e.g. Redis
 // key-globs). The returned close func releases the connection.
-func openSource(ctx context.Context, ep *config.Endpoint, sel engine.Selection) (engine.Source, *engine.Schema, func(), error) {
+func openSource(ctx context.Context, ep *config.Endpoint, sel engine.Selection, name string) (engine.Source, *engine.Schema, func(), error) {
 	eng, err := engine.Get(ep.Engine)
 	if err != nil {
 		return nil, nil, func() {}, err
 	}
-	src, err := eng.NewSource(ep.Conn.ConnConfig())
+	src, err := eng.NewSource(engine.Named(ep.Conn.ConnConfig(), name))
 	if err != nil {
 		return nil, nil, func() {}, err
 	}
@@ -135,12 +147,12 @@ func openSource(ctx context.Context, ep *config.Endpoint, sel engine.Selection) 
 
 // openSink opens and connects an engine Sink for an endpoint and introspects it for
 // the selection (priming engine-specific selection state).
-func openSink(ctx context.Context, ep *config.Endpoint, sel engine.Selection) (engine.Sink, func(), error) {
+func openSink(ctx context.Context, ep *config.Endpoint, sel engine.Selection, name string) (engine.Sink, func(), error) {
 	eng, err := engine.Get(ep.Engine)
 	if err != nil {
 		return nil, func() {}, err
 	}
-	sink, err := eng.NewSink(ep.Conn.ConnConfig())
+	sink, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), name))
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -174,7 +186,7 @@ func (e *Enricher) Enrich(ctx context.Context, name string, base status.Report) 
 		base.LiveError = fmt.Sprintf("source %q not found in config", sync.Source)
 		return base
 	}
-	src, schema, closeSrc, err := openSource(srcCtx, srcEp, sel)
+	src, schema, closeSrc, err := openSource(srcCtx, srcEp, sel, e.connName(name, ""))
 	if err != nil {
 		base.LiveError = fmt.Sprintf("source %q unreachable: %v", sync.Source, err)
 		return base
@@ -229,7 +241,7 @@ func (e *Enricher) Enrich(ctx context.Context, name string, base status.Report) 
 			continue
 		}
 		tctx, tcancel := context.WithTimeout(ctx, e.timeout)
-		sink, closeSink, err := openSink(tctx, tgtEp, sel)
+		sink, closeSink, err := openSink(tctx, tgtEp, sel, e.connName(name, tgtName))
 		tcancel()
 		if err != nil {
 			notes = appendNote(notes, fmt.Sprintf("target %q unreachable: %v", tgtName, err))

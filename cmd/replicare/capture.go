@@ -88,7 +88,7 @@ func captureOne(stdout io.Writer, cfg *config.Config, sync *config.Sync, action 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	source, err := eng.NewSource(src.Conn.ConnConfig())
+	source, err := eng.NewSource(engine.Named(src.Conn.ConnConfig(), engine.ConnName("capture", sync.Name, "")))
 	if err != nil {
 		return err
 	}

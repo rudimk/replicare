@@ -3,11 +3,14 @@ package statepg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rudimk/replicare/internal/engine"
 	"github.com/rudimk/replicare/internal/state"
 )
 
@@ -28,7 +31,7 @@ func (s *Store) Acquire(ctx context.Context, sync string) (held bool, release fu
 	if err := s.requirePool(); err != nil {
 		return false, nil, err
 	}
-	conn, err := pgx.Connect(ctx, buildDSN(s.cfg))
+	conn, err := pgx.Connect(ctx, buildDSN(engine.Named(s.cfg, engine.ConnName("lock", sync, ""))))
 	if err != nil {
 		return false, nil, fmt.Errorf("statepg: connect for the lock of %q: %w", sync, err)
 	}
@@ -55,6 +58,38 @@ func (s *Store) Acquire(ctx context.Context, sync string) (held bool, release fu
 		return nil
 	}
 	return true, release, nil
+}
+
+// LockHolder reports whether a session holds a sync's ownership lock, and which one: its
+// connection name, client address and since when it connected. It only reads pg_locks and
+// never takes the lock, so it cannot stop a daemon from starting.
+func (s *Store) LockHolder(ctx context.Context, sync string) (state.LockHolder, error) {
+	if err := s.requirePool(); err != nil {
+		return state.LockHolder{}, err
+	}
+	// pg_try_advisory_lock(bigint) is listed with the key's high 32 bits as classid, the
+	// low 32 bits as objid, and objsubid 1.
+	k := uint64(advisoryKey(sync))
+	var h state.LockHolder
+	var since *time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT coalesce(a.application_name, ''), coalesce(host(a.client_addr), 'local'), a.backend_start
+		FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid
+		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+		  AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+		  AND l.classid::bigint = $1 AND l.objid::bigint = $2
+		LIMIT 1`, int64(k>>32), int64(k&0xffffffff)).Scan(&h.App, &h.Client, &since)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return state.LockHolder{}, nil
+	}
+	if err != nil {
+		return state.LockHolder{}, fmt.Errorf("statepg: who holds the lock of %q: %w", sync, err)
+	}
+	h.Held = true
+	if since != nil {
+		h.Since = *since
+	}
+	return h, nil
 }
 
 // advisoryKey derives a stable 64-bit advisory-lock key from a sync name via

@@ -214,6 +214,34 @@ type TableCheckStore interface {
 	ListTableChecks(ctx context.Context, sync string) ([]TableCheck, error)
 }
 
+// ActivityBucket is how many changes a sync copied to one target in one time slot (see
+// internal/activity): the history that "usual" is measured against.
+type ActivityBucket struct {
+	Start   time.Time
+	Changes int64
+}
+
+// ActivityStore is the optional StateStore capability behind the quiet-source warning
+// and "last change copied". The Postgres backend implements it.
+type ActivityStore interface {
+	// AddActivity adds changes to a slot, creating it (a slot with 0 changes records that
+	// the sync was streaming and saw none).
+	AddActivity(ctx context.Context, sync string, target engine.TargetID, slot time.Time, changes int64) error
+	// ListActivity returns a target's slots from since on, oldest first.
+	ListActivity(ctx context.Context, sync string, target engine.TargetID, since time.Time) ([]ActivityBucket, error)
+	// PruneActivity removes a target's slots older than before.
+	PruneActivity(ctx context.Context, sync string, target engine.TargetID, before time.Time) error
+}
+
+// LockHolder is who holds a sync's ownership lock (Held false: nobody, so no daemon is
+// running the sync).
+type LockHolder struct {
+	Held   bool
+	App    string // the holder's connection name, e.g. replicare/lock/orders
+	Client string // its address
+	Since  time.Time
+}
+
 // StateStore persists daemon state and provides single-active ownership. The
 // Postgres implementation lands in M2; this is the contract.
 type StateStore interface {

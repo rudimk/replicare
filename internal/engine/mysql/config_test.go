@@ -3,6 +3,7 @@ package mysql
 import (
 	"testing"
 
+	mysqldrv "github.com/go-sql-driver/mysql"
 	"gopkg.in/yaml.v3"
 
 	"github.com/rudimk/replicare/internal/engine"
@@ -95,4 +96,28 @@ func contains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+// TestDSNNamesConnection: a named config sends the name as the program_name connection
+// attribute (with the driver's separators made safe); an unnamed one sends none.
+func TestDSNNamesConnection(t *testing.T) {
+	cc := engine.Named(engine.ConnConfig{Host: "h", Port: 3306, Database: "d", User: "u", TLS: engine.TLSDisable}, "replicare/stream/a:b,c/dst")
+	d, err := dsn(cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := mysqldrv.ParseDSN(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "program_name:replicare/stream/a_b_c/dst"; parsed.ConnectionAttributes != want {
+		t.Errorf("connection attributes = %q, want %q", parsed.ConnectionAttributes, want)
+	}
+	d, err = dsn(engine.ConnConfig{Host: "h", Port: 3306, Database: "d", User: "u", TLS: engine.TLSDisable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, _ := mysqldrv.ParseDSN(d); parsed.ConnectionAttributes != "" {
+		t.Errorf("unnamed: connection attributes = %q, want none", parsed.ConnectionAttributes)
+	}
 }

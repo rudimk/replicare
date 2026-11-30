@@ -70,7 +70,7 @@ func validateSync(stdout io.Writer, log *slog.Logger, cfg *config.Config, sync *
 	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 	defer cancel()
 
-	source, err := eng.NewSource(src.Conn.ConnConfig())
+	source, err := eng.NewSource(engine.Named(src.Conn.ConnConfig(), engine.ConnName("validate", sync.Name, "")))
 	if err != nil {
 		fmt.Fprintf(stdout, "sync %q: new source: %v\n", sync.Name, err)
 		return false, true
@@ -109,7 +109,7 @@ func validateTarget(stdout io.Writer, log *slog.Logger, cfg *config.Config, eng 
 	defer cancel()
 
 	tep := cfg.Targets[tname]
-	sink, err := eng.NewSink(tep.Conn.ConnConfig())
+	sink, err := eng.NewSink(engine.Named(tep.Conn.ConnConfig(), engine.ConnName("validate", sync.Name, tname)))
 	if err != nil {
 		fmt.Fprintf(stdout, "sync %q target %q: new sink: %v\n", sync.Name, tname, err)
 		return false, true

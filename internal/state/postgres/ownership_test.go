@@ -188,3 +188,33 @@ func TestManyLocksLeaveThePoolFree(t *testing.T) {
 		t.Fatalf("second holder: held=%v err=%v, want refused", held, err)
 	}
 }
+
+// TestLockHolder: LockHolder reads who holds a sync's lock without taking it: nobody,
+// then the daemon's named lock connection, then nobody once released. A daemon can take
+// the lock right after a read (the read takes nothing).
+func TestLockHolder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	s := openTestStore(t, ctx)
+
+	if h, err := s.LockHolder(ctx, "holder-test"); err != nil || h.Held {
+		t.Fatalf("before: %+v, %v; want nobody", h, err)
+	}
+	held, release, err := s.Acquire(ctx, "holder-test")
+	if err != nil || !held {
+		t.Fatalf("acquire after a read: held=%v err=%v", held, err)
+	}
+	h, err := s.LockHolder(ctx, "holder-test")
+	if err != nil || !h.Held || h.App != "replicare/lock/holder-test" || h.Since.IsZero() {
+		t.Fatalf("while held: %+v, %v; want the named lock connection", h, err)
+	}
+	if other, _ := s.LockHolder(ctx, "another-sync"); other.Held {
+		t.Errorf("another sync reads as held: %+v", other)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := s.LockHolder(ctx, "holder-test"); err != nil || h.Held {
+		t.Fatalf("after release: %+v, %v; want nobody", h, err)
+	}
+}

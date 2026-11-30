@@ -180,7 +180,7 @@ func (e *Enricher) VerifyWith(ctx context.Context, name string, opts VerifyOptio
 		return rep
 	}
 	srcCtx, cancel := context.WithTimeout(ctx, e.timeout)
-	src, schema, closeSrc, err := openSource(srcCtx, srcEp, sel)
+	src, schema, closeSrc, err := openSource(srcCtx, srcEp, sel, e.connName(sync.Name, ""))
 	cancel()
 	if err != nil {
 		rep.Error = fmt.Sprintf("source %q unreachable: %v", sync.Source, err)
@@ -215,7 +215,7 @@ func (e *Enricher) VerifyWith(ctx context.Context, name string, opts VerifyOptio
 			continue
 		}
 		tctx, tcancel := context.WithTimeout(ctx, e.timeout)
-		sink, closeSink, err := openSink(tctx, tgtEp, sel)
+		sink, closeSink, err := openSink(tctx, tgtEp, sel, e.connName(sync.Name, tgtName))
 		tcancel()
 		if err != nil {
 			vt.report.Error = fmt.Sprintf("unreachable: %v", err)

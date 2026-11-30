@@ -102,9 +102,11 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	paused := pausedSyncs(cfg)
 	reporter := status.NewReporter(store)
+	reporter.QuietWarning = cfg.QuietWarningFor
 	var enricher *live.Enricher
 	if liveMode {
 		enricher = live.New(cfg, connectTimeout)
+		enricher.Role = "status"
 	}
 
 	// collect builds the current report set (state store + optional live enrichment).
@@ -198,6 +200,66 @@ func emitJSON(stdout, stderr io.Writer, reports []status.Report) int {
 	return 0
 }
 
+// activityLines says when the last change was copied to a target and, once there is a
+// day of history, what is usual and whether the source has been quiet for longer.
+func activityLines(a status.ActivityStatus, now time.Time) []string {
+	rows := fmt.Sprintf("%d rows", a.LastChangeRows)
+	if a.LastChangeRows == 1 {
+		rows = "1 row"
+	}
+	out := []string{fmt.Sprintf("last change copied to %s: %s UTC, %s ago (%s, %s)", a.Target,
+		a.LastChangeAt.UTC().Format("2006-01-02 15:04:05"), roughAgo(now.Sub(a.LastChangeAt)), a.LastChangeTable, rows)}
+	if !a.Judged {
+		return out
+	}
+	quiet := "no spell without changes"
+	if a.LongestQuietSeconds > 0 {
+		quiet = "longest spell without changes " + roughAgo(time.Duration(a.LongestQuietSeconds*float64(time.Second)))
+	}
+	out = append(out, fmt.Sprintf("  usual for %s over the last 7 days: about %s changes an hour, %s",
+		a.Target, groupThousands(int64(a.UsualPerHour+0.5)), quiet))
+	if a.Quiet {
+		out = append(out, fmt.Sprintf("[WARN] source quiet for %s: no change copied for %s, longer than usual (warned after %s). "+
+			"If nothing is waiting to be copied (BACKLOG, or `replicare doctor`), the source itself has stopped changing: check what writes to it",
+			a.Target, roughAgo(now.Sub(a.LastChangeAt)), roughAgo(time.Duration(a.ThresholdSeconds*float64(time.Second)))))
+	}
+	return out
+}
+
+// roughAgo renders a duration the way people say it: 45s, 12m, 3h 25m, 2d 4h.
+func roughAgo(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return d.Round(time.Second).String()
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 48*time.Hour:
+		h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
+		if m == 0 {
+			return fmt.Sprintf("%dh", h)
+		}
+		return fmt.Sprintf("%dh %dm", h, m)
+	default:
+		days, h := int(d/(24*time.Hour)), int(d%(24*time.Hour)/time.Hour)
+		if h == 0 {
+			return fmt.Sprintf("%dd", days)
+		}
+		return fmt.Sprintf("%dd %dh", days, h)
+	}
+}
+
+// groupThousands writes n with thousands separators (1,900).
+func groupThousands(n int64) string {
+	s := fmt.Sprintf("%d", n)
+	if n < 0 {
+		return "-" + groupThousands(-n)
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 // syncNames returns the syncs to read: just `only` if set (even a paused one: naming it
 // is asking for it), else every enabled sync in the config. A paused sync isn't running,
 // so reading it costs time and load on its databases for nothing; status once ran out of
@@ -275,6 +337,11 @@ func renderReports(w io.Writer, reports []status.Report, live bool, now time.Tim
 		}
 		for _, m := range rep.Match {
 			for _, line := range matchLines(m, len(rep.Tables), now) {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
+		}
+		for _, a := range rep.Activity {
+			for _, line := range activityLines(a, now) {
 				fmt.Fprintf(w, "  %s\n", line)
 			}
 		}
