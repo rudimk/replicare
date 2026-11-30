@@ -2,6 +2,7 @@ package statepg
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -140,5 +141,50 @@ func TestRecordEventMinimal(t *testing.T) {
 	}
 	if !syncNull || !attrsNull {
 		t.Errorf("optional columns should be NULL: syncNull=%v attrsNull=%v", syncNull, attrsNull)
+	}
+}
+
+// Holding more ownership locks than the pool has connections must leave the store
+// usable. Each lock used to keep one pooled connection for the daemon's whole life, so
+// with 4 syncs on a pool of 4 every other state-store call waited for ever and every
+// sync stopped (production). The locks now have connections of their own.
+func TestManyLocksLeaveThePoolFree(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	s := openTestStore(t, ctx)
+
+	n := int(s.pool.Config().MaxConns) + 2
+	var releases []func() error
+	for i := 0; i < n; i++ {
+		// A short limit, so the old behaviour (waiting for a pool connection that never
+		// frees up) fails here in seconds instead of hanging the test.
+		actx, acancel := context.WithTimeout(ctx, 10*time.Second)
+		held, release, err := s.Acquire(actx, fmt.Sprintf("many-locks-%d", i))
+		acancel()
+		if err != nil || !held {
+			t.Fatalf("lock %d: held=%v err=%v", i, held, err)
+		}
+		releases = append(releases, release)
+	}
+	t.Cleanup(func() {
+		for _, r := range releases {
+			_ = r()
+		}
+	})
+	if got := s.pool.Stat().AcquiredConns(); got != 0 {
+		t.Fatalf("%d pool connections held by %d locks, want 0", got, n)
+	}
+	// Every sync's first write: must not wait for a connection that never frees up.
+	wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+	defer wcancel()
+	for i := 0; i < n; i++ {
+		if err := s.PutSync(wctx, state.SyncDef{Name: fmt.Sprintf("many-locks-%d", i), Source: "src", Targets: []engine.TargetID{"dst"}}); err != nil {
+			t.Fatalf("write %d with %d locks held: %v", i, n, err)
+		}
+	}
+	// A lock is still exclusive: a second holder is refused while the first holds it.
+	s2 := reopen(t, ctx)
+	if held, _, err := s2.Acquire(ctx, "many-locks-0"); err != nil || held {
+		t.Fatalf("second holder: held=%v err=%v, want refused", held, err)
 	}
 }

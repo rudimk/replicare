@@ -15,6 +15,9 @@ import (
 	"github.com/rudimk/replicare/internal/state"
 )
 
+// minPoolConns is the fewest connections the state-store pool may open.
+const minPoolConns = 10
+
 // Store is the Postgres-backed StateStore. It uses a connection pool for
 // checkpoint-heavy CRUD; the single-active ownership lock (Acquire) holds a
 // dedicated connection for the lock's lifetime.
@@ -38,7 +41,15 @@ func (s *Store) Open(ctx context.Context) error {
 	if s.pool != nil {
 		return nil
 	}
-	pool, err := pgxpool.New(ctx, buildDSN(s.cfg))
+	pcfg, err := pgxpool.ParseConfig(buildDSN(s.cfg))
+	if err != nil {
+		return fmt.Errorf("statepg: pool config: %w", err)
+	}
+	// Every running sync and its background jobs (checks, index rebuilds, the monitor)
+	// write here; the default (4 on a small machine) left too little room with several
+	// syncs. Ownership locks no longer take pool connections (see Acquire).
+	pcfg.MaxConns = max(pcfg.MaxConns, minPoolConns)
+	pool, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		return fmt.Errorf("statepg: create pool: %w", err)
 	}

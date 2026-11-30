@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/rudimk/replicare/internal/config"
 	"github.com/rudimk/replicare/internal/engine"
 )
 
@@ -164,6 +165,14 @@ func (e *Enricher) VerifyWith(ctx context.Context, name string, opts VerifyOptio
 		return rep
 	}
 	sel := engine.Selection{Include: sync.Include, Exclude: sync.Exclude}
+	// Checking named tables only: read only those tables' definitions, not the whole
+	// selection's. The daemon's checks compare one table at a time, and reading all 820
+	// definitions for each one ran past the time limit on a busy source (production).
+	// Postgres and MySQL only: their selection is schema.table globs, and an exact name
+	// matches just that table. (Redis selection is key patterns.)
+	if len(opts.Tables) > 0 && narrowsByName(e.cfg, sync) {
+		sel.Include = append([]string(nil), opts.Tables...)
+	}
 
 	srcEp := e.cfg.Sources[sync.Source]
 	if srcEp == nil {
@@ -385,4 +394,11 @@ func classify(src, tgt engine.Fingerprint) (string, bool) {
 		return "drift-checksum", false
 	}
 	return "ok", true
+}
+
+// narrowsByName reports whether a sync's selection is schema.table globs (Postgres,
+// MySQL), so it can be narrowed to exact table names.
+func narrowsByName(cfg *config.Config, sync *config.Sync) bool {
+	ep := cfg.Sources[sync.Source]
+	return ep != nil && (ep.Engine == "postgres" || ep.Engine == "mysql")
 }

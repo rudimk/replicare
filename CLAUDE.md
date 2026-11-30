@@ -943,6 +943,12 @@ crash-atomic). It is **not** bulk data.
   Postgres state store** (v1's only backend) even though no data touches Postgres — see
   `docs/redis-statestore.md`.
 
+**Ownership locks never use pool connections (decision, 0.10.4, from production).** `Store.Acquire`
+opens a dedicated `pgx.Conn` per lock (closed on release, which also drops the lock); it used to hold
+a pooled connection for the sync's lifetime, so N syncs on a pool of N (pgxpool default
+max(4, NumCPU)) starved the pool and every state-store call hung for ever, silently, with no
+health-check failure. The pool's MaxConns is floored at 10 (`minPoolConns`).
+
 **Concurrency / ownership:** v1 runs a **single active daemon per sync** — Kubernetes restarts it
 on failure (e.g. `Deployment` replicas=1 or a `StatefulSet`); the external Postgres state store
 lets a restarted/rescheduled pod resume cleanly from the last checkpoint. **HA (active/standby

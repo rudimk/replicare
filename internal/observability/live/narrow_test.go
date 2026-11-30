@@ -21,7 +21,10 @@ type fakeTable struct {
 	slowAll bool           // every read times out, even of one row
 	// slowKeys: a read of more than one row that includes one of these times out.
 	slowKeys map[int]bool
-	reads    int
+	// nextKeyMax: finding the end of a range more than this many rows on times out
+	// (0 = never): a key index whose rows are scattered on disk.
+	nextKeyMax int
+	reads      int
 }
 
 func (f *fakeTable) keys() []int {
@@ -78,6 +81,9 @@ func (testTimeout) Is(target error) bool { return target == engine.ErrQueryTimeo
 func key(k int) engine.KeyValues { return engine.KeyValues{strconv.Itoa(k)} }
 
 func (f *fakeTable) NextKey(_ context.Context, _ engine.TableRef, after engine.KeyValues, n int) (engine.KeyValues, error) {
+	if f.nextKeyMax > 0 && n > f.nextKeyMax {
+		return nil, fmt.Errorf("fake: next key: canceling statement due to statement timeout%w", testTimeout{})
+	}
 	ks := f.in(after, nil)
 	if len(ks) == 0 {
 		return nil, nil
@@ -219,5 +225,20 @@ func TestVerifyGrowsBackAfterSplit(t *testing.T) {
 	// Without growing back, ~2000 ranges; growing back to 256 keeps it near 2000/256.
 	if row.Chunks > 40 {
 		t.Fatalf("%d ranges compared; the range size did not grow back after the slow row", row.Chunks)
+	}
+}
+
+// TestVerifySplitsSlowRangeEnds: finding where a range ends (the key n rows on) times out
+// above 40 rows, as on a big table whose rows are scattered on disk. The check must ask
+// for nearer ends instead of failing the table (production: options_chain_daily).
+func TestVerifySplitsSlowRangeEnds(t *testing.T) {
+	src, tgt := newFake(500, 0), newFake(500, 0)
+	src.nextKeyMax = 40
+	row := runFake(t, src, tgt, VerifyOptions{ChunkRows: 10000})
+	if row.Status != "ok" || row.SourceRows != 500 || row.TargetRows != 500 {
+		t.Fatalf("status %q (%s), rows %d/%d; want ok with every row compared", row.Status, row.Error, row.SourceRows, row.TargetRows)
+	}
+	if row.Narrowed == 0 || row.SmallestRange > 40 {
+		t.Fatalf("narrowed %d times to %d rows; want range ends cut to 40 rows or fewer", row.Narrowed, row.SmallestRange)
 	}
 }
