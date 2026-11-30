@@ -303,8 +303,9 @@ func (j *judgement) writes() {
 		j.add(OK, area, fmt.Sprintf("the source is changing: %d changes captured in %s (%d rows written to the tables the sync reads)", j.captured, in, max(j.selected, 0)))
 	case j.captured == 0 && j.selected > 0:
 		j.add(Warn, area, fmt.Sprintf("%d rows were written to the tables the sync reads in %s, but no change was captured. "+
-			"The write statistics can lag about 10 seconds behind, so run doctor again; if it says this again, writes are "+
-			"skipping capture (sessions in replica mode, see above)", j.selected, in))
+			"The write statistics can lag behind the writes (a session reports them every few seconds, or on old Postgres "+
+			"only when it next runs a statement), so run doctor again; if it says this again, writes are skipping capture "+
+			"(sessions in replica mode, see above)", j.selected, in))
 	case j.captured == 0 && j.selected == 0:
 		other := ""
 		switch {

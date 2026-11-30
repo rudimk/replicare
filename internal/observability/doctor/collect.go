@@ -31,7 +31,8 @@ type Options struct {
 }
 
 // DefaultWatch is how long the source's writes are watched by default: long enough for
-// Postgres's write statistics, which can lag about 10 seconds, to show a write.
+// most writes to show in Postgres's write statistics, which lag behind the writes (a
+// session reports them every few seconds; before 15, only when it next runs a statement).
 const DefaultWatch = 20 * time.Second
 
 // Run checks every sync named, all at the same time, and returns their reports in the

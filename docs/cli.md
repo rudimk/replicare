@@ -299,8 +299,9 @@ What it looks at:
 - **When the last change was copied**, and whether the quiet spell since is longer than usual.
 - **Whether the source is being written right now**: it reads the source's write counters at the
   start and again at the end of `--watch`, and compares rows written to the tables the sync reads
-  with changes captured. Postgres's write statistics can lag about 10 seconds, so rows written but
-  not captured is only a warning that says to run `doctor` again.
+  with changes captured. Postgres's write statistics can lag behind the writes(a session reports
+  them every few seconds, or before Postgres 15 only when it next runs a statement), so rows written
+  but not captured is only a warning that says to run `doctor` again.
 - **On each end**: sessions waiting for a lock(and who holds it), sessions running for over 10
   minutes, connections in use against the server's limit(with `replicare`'s own by name), and
   replication slots nobody reads that hold more than 1 GiB of write log, which can fill a disk.

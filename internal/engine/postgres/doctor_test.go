@@ -63,7 +63,11 @@ func TestDoctorIntegration(t *testing.T) {
 		if after.SelectedRows-before.SelectedRows >= 4 || time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(200 * time.Millisecond)
+		// A session reports its write statistics only when it next runs a statement
+		// (before Postgres 15) or after a while idle (15+); a busy application reports
+		// all the time, an idle test session must be nudged.
+		mustExec(t, ctx, app, "SELECT 1")
+		time.Sleep(300 * time.Millisecond)
 	}
 	if got := after.SelectedRows - before.SelectedRows; got != 4 {
 		t.Errorf("rows written to the selected tables = %d, want 4 (rc_it.c is not selected)", got)

@@ -1095,7 +1095,7 @@ nothing waiting", and telling that from "replicare is stuck" took an hour of han
   read-only role or database defaults (`pg_db_role_setting`), write samples (`txid_snapshot_xmax`,
   `pg_stat_database`, `pg_stat_user_tables` over the selection, `replicare.delta_seq`) `--watch` (20s)
   apart. All under `inBoundedRead`. Rows written but nothing captured is only a WARN ("run again"):
-  PG15+ write statistics can lag ~10s. Lock holder read from `pg_locks` without taking the lock
+  write statistics lag (a session reports them every few seconds; before PG15 only on its next statement). Lock holder read from `pg_locks` without taking the lock
   (`Store.LockHolder`). Exit 1 on a PROBLEM.
 - **Throughput gauge fixed:** a pass that copies nothing sets it to 0 (it kept the last busy rate,
   and "Inflow vs drain" showed a flow that had stopped); that panel now uses
