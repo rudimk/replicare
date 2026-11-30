@@ -299,13 +299,19 @@ func nextKey(ctx context.Context, conn pgQuerier, t engine.TableRef, key []captu
 	}
 	defer rows.Close()
 	if !rows.Next() {
-		return nil, rows.Err()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("postgres: verify %s: next key: %w", t, err)
+		}
+		return nil, nil
 	}
 	vals, err := rows.Values()
 	if err != nil {
 		return nil, err
 	}
-	return engine.KeyValues(vals), rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: verify %s: next key: %w", t, err)
+	}
+	return engine.KeyValues(vals), nil
 }
 
 // textAliases selects the key columns as text from the inner query's columns.
@@ -388,5 +394,8 @@ func scanRowHashes(ctx context.Context, conn pgQuerier, t engine.TableRef, q str
 		h, _ := vals[nKey].(string)
 		out = append(out, engine.RowHash{Key: engine.KeyValues(vals[:nKey]), Hash: h})
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("postgres: verify %s: row hashes: %w", t, err)
+	}
+	return out, nil
 }

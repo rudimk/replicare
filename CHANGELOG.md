@@ -4,6 +4,18 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.4]
+
+- **Fixed: a large table whose rows are scattered on disk couldn't be checked.** Each key range
+  starts by finding where it ends(the key 10,000 rows further on), and on such a table(production:
+  a 32 GB table whose rows aren't stored in key order) that lookup alone took more than the
+  30-second limit, so the check failed every time. That lookup is now split in half and tried again
+  when it's too slow, like the comparison of the range itself.
+- **Fixed: checks failed with `introspect source: timeout` on a busy source.** Each table's check
+  read the definition of every table in the sync(820 of them in production) before comparing that
+  one table, under the same 30-second limit. It now reads only the table it checks, for the daemon's
+  checks and for `replicare verify --table`.
+
 ## [0.10.3]
 
 - **Fixed: a table being repaired waited behind every table not yet checked.** After rows of a table

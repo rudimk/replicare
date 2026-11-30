@@ -74,7 +74,16 @@ func (e *Enricher) verifyChunked(ctx context.Context, src engine.ChunkVerifier, 
 	for rg.more() {
 		r, err := rg.plan(n)
 		if err != nil {
-			return failAll(fmt.Sprintf("source: %v", err))
+			// Finding where the range ends reads n keys from the key index, and on a
+			// table whose rows are scattered on disk that alone can run past the limit
+			// (production: options_chain_daily, 10,000 keys > 30s). Split it like a
+			// slow read of the range itself.
+			if timedOut(ctx, err) && n > 1 {
+				n = shrink(n)
+				narrowed(states, n)
+				continue
+			}
+			return failAll(fmt.Sprintf("source: %v%s", err, oneRowNote(err, n)))
 		}
 		began := time.Now()
 		qctx, cancel := q()
