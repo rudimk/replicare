@@ -6,13 +6,18 @@ import (
 	"fmt"
 	"hash/fnv"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/rudimk/replicare/internal/state"
 )
 
 // Acquire takes the single-active ownership lock for a sync via a Postgres
-// advisory lock (CLAUDE.md §9). The lock is held on a dedicated pooled
-// connection for its whole lifetime; releasing it unlocks and returns the
-// connection to the pool.
+// advisory lock (CLAUDE.md §9). The lock is held on a connection of its own, opened for
+// it and closed when it is released (closing also ends the lock), never one of the
+// pool's: each running sync holds its lock for the daemon's whole life, and holding pool
+// connections starved the pool, so with as many syncs as the pool has connections every
+// other state-store call waited for ever and every sync stopped (production, 4 syncs on a
+// pool of 4).
 //
 // held=false means another session — in this or another process — already owns
 // the sync, so a restarted/rescheduled pod stands by until the previous owner's
@@ -23,24 +28,25 @@ func (s *Store) Acquire(ctx context.Context, sync string) (held bool, release fu
 	if err := s.requirePool(); err != nil {
 		return false, nil, err
 	}
-	conn, err := s.pool.Acquire(ctx)
+	conn, err := pgx.Connect(ctx, buildDSN(s.cfg))
 	if err != nil {
-		return false, nil, fmt.Errorf("statepg: acquire connection for lock: %w", err)
+		return false, nil, fmt.Errorf("statepg: connect for the lock of %q: %w", sync, err)
 	}
+	closeConn := func() { _ = conn.Close(context.Background()) }
 
 	key := advisoryKey(sync)
 	var locked bool
 	if err := conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&locked); err != nil {
-		conn.Release()
+		closeConn()
 		return false, nil, fmt.Errorf("statepg: try advisory lock for %q: %w", sync, err)
 	}
 	if !locked {
-		conn.Release()
+		closeConn()
 		return false, nil, nil
 	}
 
 	release = func() error {
-		defer conn.Release()
+		defer closeConn()
 		// Use a background context so release still runs during shutdown even if
 		// the caller's context is already cancelled.
 		if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", key); err != nil {
