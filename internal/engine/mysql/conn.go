@@ -91,7 +91,20 @@ func dsn(cc engine.ConnConfig) (string, error) {
 		}
 		cfg.Params[k] = v
 	}
+	// Name the connection (performance_schema.session_connect_attrs, program_name), so
+	// the server's own view of its sessions says which are replicare's. Sent in the
+	// handshake only to a server that takes connection attributes (5.6+); no privilege.
+	// It goes in as the connectionAttributes parameter, which the driver reads back when
+	// it parses the DSN: the driver's FormatDSN leaves out Config.ConnectionAttributes.
+	if _, own := cfg.Params["connectionAttributes"]; cc.AppName != "" && !own {
+		cfg.Params["connectionAttributes"] = "program_name:" + attrValue(cc.AppName)
+	}
 	return cfg.FormatDSN(), nil
+}
+
+// attrValue makes a connection-attribute value safe for the driver's "key:value,…" list.
+func attrValue(s string) string {
+	return strings.NewReplacer(",", "_", ":", "_").Replace(s)
 }
 
 // open opens a *sql.DB constrained to a single underlying connection, matching

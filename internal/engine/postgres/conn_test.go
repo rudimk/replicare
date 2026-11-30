@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,6 +195,44 @@ func TestConnectAndCanonicalizeIntegration(t *testing.T) {
 		if got != want {
 			t.Errorf("GUC %s = %q, want %q", name, got, want)
 		}
+	}
+}
+
+// TestConnectNamesSessionIntegration: a connection opened with AppName shows that name in
+// pg_stat_activity (on the old source and the new target), a name the user set in params
+// is kept, and no AppName leaves the session unnamed by replicare.
+func TestConnectNamesSessionIntegration(t *testing.T) {
+	for _, role := range []string{"source", "target"} {
+		t.Run(role, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			appName := func(cc engine.ConnConfig) string {
+				t.Helper()
+				conn, err := connect(ctx, cc)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				defer conn.Close(ctx)
+				var got string
+				if err := conn.QueryRow(ctx, "SELECT application_name FROM pg_stat_activity WHERE pid = pg_backend_pid()").Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			cc := harnessConn(t, role)
+			want := engine.ConnName("stream", "orders", "dst")
+			if got := appName(engine.Named(cc, want)); got != want {
+				t.Errorf("application_name = %q, want %q", got, want)
+			}
+			own := engine.Named(cc, want)
+			own.Params = map[string]string{"application_name": "theirs"}
+			if got := appName(own); got != "theirs" {
+				t.Errorf("a name set in params: application_name = %q, want %q", got, "theirs")
+			}
+			if got := appName(cc); strings.HasPrefix(got, "replicare/") {
+				t.Errorf("no AppName: application_name = %q, want none of replicare's", got)
+			}
+		})
 	}
 }
 

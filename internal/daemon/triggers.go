@@ -77,7 +77,7 @@ func (d *Daemon) restoreTriggersOn(ctx context.Context, sync string, target engi
 	if err != nil {
 		return 0, err
 	}
-	sk, err := eng.NewSink(ep.Conn.ConnConfig())
+	sk, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName("triggers", sync, string(target))))
 	if err != nil {
 		return 0, err
 	}

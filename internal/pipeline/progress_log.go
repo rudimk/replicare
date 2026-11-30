@@ -133,6 +133,9 @@ func (s *Syncer) notePass(consumed int, backlogs map[engine.TableRef]engine.Delt
 		p.since = time.Now()
 	}
 	p.passes++ // rows applied are counted as they commit (addApplied), not here
+	if err == nil {
+		defer s.notePassOK() // its own lock, never p.mu, so taking it under p.mu is safe
+	}
 	if backlogs != nil {
 		p.backlog = backlogs
 		p.lastSeen = time.Now()
@@ -200,6 +203,7 @@ func (s *Syncer) logStreamProgress(ctx context.Context) {
 		msg += fmt.Sprintf("; backlog %s%s rows in %s, oldest waiting %s",
 			about, groupDigits(rows), tablesWord(waiting), roughDuration(oldest))
 	}
+	msg += s.activityNote(time.Now())
 	level := "INFO"
 	if failed > 0 {
 		level = "WARN"

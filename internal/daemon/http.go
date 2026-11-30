@@ -41,7 +41,9 @@ func (d *Daemon) StartHTTP() (*HTTPServers, error) {
 	obs := d.cfg.Observability
 
 	if obs.StatusAddr != "" {
-		srv := status.NewServer(status.NewReporter(d.store), d.metrics.Handler(), d.syncNames, d.liveness)
+		reporter := status.NewReporter(d.store)
+		reporter.QuietWarning = d.cfg.QuietWarningFor
+		srv := status.NewServer(reporter, d.metrics.Handler(), d.syncNames, d.liveness)
 		addr, stop, err := listenAndServe(obs.StatusAddr, srv.Handler())
 		if err != nil {
 			return nil, fmt.Errorf("daemon: bind status_addr %q: %w", obs.StatusAddr, err)

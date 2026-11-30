@@ -141,6 +141,7 @@ func runVerify(args []string, stdout, stderr io.Writer) int {
 	}
 	paused := pausedSyncs(cfg)
 	enricher := live.New(cfg, connectTimeout)
+	enricher.Role = "verify"
 	if !asJSON {
 		opts.Progress = progressPrinter(stderr)
 		opts.TableDone = func(target string, row live.VerifyTable) {

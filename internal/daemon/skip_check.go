@@ -65,7 +65,9 @@ func (d *Daemon) skipCheck(sync *config.Sync, targetName string, rep checkReport
 				}
 			}()
 		}
-		report := live.New(d.cfg, skipCheckTimeout).VerifyWith(ctx, syncName, opts)
+		checker := live.New(d.cfg, skipCheckTimeout)
+		checker.Role = "check"
+		report := checker.VerifyWith(ctx, syncName, opts)
 		return skipCheckResults(report, targetName, tables)
 	}
 }

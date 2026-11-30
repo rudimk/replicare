@@ -103,6 +103,19 @@ writes, and checking and repairing tables that may differ from the source:
 | Target triggers held back | `replicare_target_triggers`, by `how` | Skipped: the target's ordinary triggers, skipped for `replicare`'s writes by replica mode, with nothing changed on the target. Switched off: triggers `replicare` switched off while the sync runs, which must be back on before the application writes to the target(see [the target's own triggers](operations.md#the-targets-own-triggers)) |
 | Tables to check | `replicare_tables_to_check`, by `state` | Tables waiting to be compared with the source once the sync has caught up, and those being repaired. "Couldn't repair" turns red when a difference stopped shrinking; the `check.drift` log event says which table(see [tables copied while the triggers fired](operations.md#tables-copied-while-the-triggers-fired)) |
 
+### Source activity
+
+This row says whether changes are arriving from the source at all. When nothing is waiting to be
+copied, lag and backlog read healthy whether the source is busy or has stopped; these panels tell
+the two apart.
+
+| Panel | Query | Reading |
+|---|---|---|
+| Since the last change copied | `time() - max by (sync, target) (replicare_last_change_copied_timestamp_seconds)` | How long ago each sync last copied a change. It grows whenever the source sends nothing: normal for a while on a quiet source, a problem when it keeps growing on a busy one. It isn't lag: lag is how long changes wait, this is how long since one arrived |
+| Source quiet? | `max by (sync, target) (replicare_source_quiet)` | QUIET(red) when nothing has arrived for longer than usual although the sync is caught up, so the source itself has stopped changing; check what writes to it. Blank for a day after a sync starts, while it learns what's usual, and when [`quiet_warning`](configuration.md#warning-when-the-source-goes-quiet-quiet_warning) is off |
+| Longest quiet spell (last 7 days) | `max by (sync, target) (replicare_source_longest_quiet_seconds)` | The longest spell without changes in the last week, before the current one. The warning fires at twice this, or `quiet_warning.minimum`, whichever is longer |
+| Changes copied per minute | `sum by (sync, target) (rate(replicare_changes_copied_total[5m])) * 60` | The flow of changes into each target. A drop to zero that lasts means the source stopped sending changes, or, with a growing backlog, that `replicare` can't keep up; the lag and backlog panels tell which |
+
 ### Data match
 
 This row shows the [regular check](configuration.md#checking-the-data-matches-check): every
@@ -145,7 +158,7 @@ This is the headline lag section:
 |---|---|---|
 | Max replication lag (SLO) | `max(replicare_replication_lag_seconds)` | Worst lag; green below 30s, amber below 5m, red beyond |
 | Catch-up ETA | `replicare_catchup_eta_seconds` | How long until the target has applied every waiting change, as a duration, from the backlog and how fast it shrank over the last 30 minutes(changes are applied in batches, and on a deep backlog one pass can take several minutes, so a shorter look-back swings). "Caught up" means nothing has been waiting longer than a minute; "Not catching up" means the backlog is flat or growing, or the target is unreachable |
-| Inflow vs drain (rows/s) | `sum(replicare_throughput_rows_per_second)` vs `sum(replicare_throughput_rows_per_second) + sum(rate(replicare_delta_backlog_rows[5m]))` | Inflow above drain means the backlog is growing |
+| Inflow vs drain (rows/s) | `sum(rate(replicare_changes_copied_total[5m]))` vs that `+ sum(rate(replicare_delta_backlog_rows[5m]))` | Drain is changes copied per second; inflow adds how fast the backlog grows. Inflow above drain means the backlog is growing; both at zero means the source is sending nothing. Before 0.11.0 drain came from the throughput gauge, which kept showing the last busy pass's rate after changes stopped |
 | Replication lag / Total backlog | `replicare_replication_lag_seconds`, `sum(replicare_delta_backlog_rows)` | Per-table lag; total rows still to apply |
 
 ### Per FK component

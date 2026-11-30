@@ -1060,6 +1060,47 @@ safe against a source we may not own. The runtime image is **Chainguard `wolfi-b
 so `kubectl exec … -- replicare status <config>` works — and a shell exists for interactive debugging —
 without changing the single-static-binary distribution.
 
+**Source activity, the quiet-source warning and `doctor` (decision, 0.11.0, from production).** A
+source's writers stopped for hours (its disk was nearly full) while every signal read "caught up,
+nothing waiting", and telling that from "replicare is stuck" took an hour of hand-run queries. So:
+- **Every connection is named** `engine.ConnName(role, sync, target)` = `replicare/<role>/<sync>/<target>`
+  (`engine.ConnConfig.AppName`, `engine.Named`): roles `stream`, `worker` (copy/apply pool),
+  `background` (OpenSource/OpenSink: monitor, checks, sweeps, index builds), `status`/`verify`/`check`
+  (`live.Enricher.Role`), `doctor`, `capture`, `validate`, `indexes`, `triggers`,
+  `reseed-sequences`; state store `replicare/state`, lock conns `replicare/lock/<sync>`. PG: `SET
+  application_name` after connecting, failure ignored (never a startup param: pre-9.0 sources would
+  refuse the connection), a user-set `application_name` param kept; state store via DSN (it needs
+  9.4+). MySQL: `program_name` connection attribute via the `connectionAttributes` DSN param (the
+  driver's FormatDSN drops `Config.ConnectionAttributes`). Redis: unnamed (CLIENT SETNAME may need
+  an extra ACL grant).
+- **Activity record** (`internal/activity`, state store v10 `replicare_state.activity`: changes per
+  5-min slot per (sync, target); a 0 slot = streamed, nothing arrived; no slot = not running):
+  `Syncer.Activity` (PG/MySQL; not Redis, whose passes re-copy every key) counts applied rows in
+  `recordApplied`→`noteChanges`, flushes about once a minute from the monitor tick (or the pass loop
+  without a monitor; a minute of only failed passes writes nothing), prunes past 7 days + 1h. Last
+  change = newest cursor `last_applied_at` (survives restarts). `replicare_changes_copied_total`,
+  `replicare_last_change_copied_timestamp_seconds`; `status` "last change copied" lines; the
+  `stream.progress` line adds it after a minute without changes.
+- **Quiet warning** (`quiet_warning: {enabled, minimum: 30m}`, PG/MySQL syncs, on by default; explicit
+  true refused on Redis; cluster edges off): `activity.Learn` (usual changes/hour, longest zero-slot run
+  before the current spell's slot; a gap breaks a run) + `activity.Judge` (quiet > max(minimum, 2×
+  longest), needs ≥ 24h of recorded slots). Only while `lagOK` (changes waiting ≠ quiet). WARN
+  `source.quiet` (event once, then log every 30 min), INFO `source.active`; `replicare_source_quiet`,
+  `replicare_source_longest_quiet_seconds`; dashboard "Source activity" row.
+- **`replicare doctor`** (`internal/observability/doctor`: `Collect` → pure `Judge` → `Render`; syncs
+  in parallel): optional `engine.Doctor` (`Checkup`, `SampleWrites`; PG only so far): capture state
+  from `replicare.captured` + `pg_trigger` (no introspection), queues via `TablesWithChanges` +
+  `deltaBacklogByRel` for non-empty queues, sessions >1 min or waiting for a lock (+ `pg_blocking_pids`
+  9.6+), connections vs `max_connections` with replicare's by name, unread slots, replica-mode /
+  read-only role or database defaults (`pg_db_role_setting`), write samples (`txid_snapshot_xmax`,
+  `pg_stat_database`, `pg_stat_user_tables` over the selection, `replicare.delta_seq`) `--watch` (20s)
+  apart. All under `inBoundedRead`. Rows written but nothing captured is only a WARN ("run again"):
+  PG15+ write statistics can lag ~10s. Lock holder read from `pg_locks` without taking the lock
+  (`Store.LockHolder`). Exit 1 on a PROBLEM.
+- **Throughput gauge fixed:** a pass that copies nothing sets it to 0 (it kept the last busy rate,
+  and "Inflow vs drain" showed a flow that had stopped); that panel now uses
+  `replicare_changes_copied_total`.
+
 ---
 
 ## 11. Configuration & deployment
@@ -1187,6 +1228,8 @@ internal/pipeline/      # sync orchestration: initial copy, delta drain, worker 
 internal/state/         # pluggable StateStore interface; v1 backend = Postgres (advisory-lock ownership)
 internal/observability/ # slog, Prometheus, OTel, status HTTP API
   live/                 # operator LIVE CLI surface: `status --live` + `verify` (engine.Verifier + DeltaBacklog); read-only, no-Grafana path
+  doctor/               # `replicare doctor`: collect facts → judge (pure) → render
+internal/activity/      # source activity: usual changes/hour, longest quiet spell, quiet verdict
 internal/copy/          # chunked bulk copy: keyset/ctid chunking, text COPY pipe, delete-range resume
 internal/delta/         # per-table delta+track lifecycle: consume, delete-by-id, batched purge, retention/reseed, autovacuum tuning
 internal/apply/         # idempotent batched apply; FK dependency-ordered + retry fallback; text-faithful (staging+upsert)
@@ -1254,6 +1297,9 @@ invasive.
 | Streaming liveness (`/healthz`) | Fails only when a streaming loop makes **no progress** for `observability.stall_timeout` (2m). Progress = a pass finishing **or work finishing inside one** (each table apply committing, each component retry attempt returning — even a transient FK, since both DBs answered — and each reseed table cleared / chunk copied), carried down via `apply.WithProgress` / `reseed.Deps.Progress`. A long but moving pass on a busy source never trips it (production: 9 restarts in 2.5h when only whole passes counted); a hung query still does. `health.Beat.Mark` ignores unregistered keys, so nothing during bring-up starts the clock on an initial copy. |
 | Sync isolation & start-up logs | **One sync (target / cluster edge) failing never stops the others** (0.7.5): `daemon.runWithRetry` logs ERROR `sync.start_failed` with the cause, sets `replicare_sync_start_failed` (cleared at the start of every attempt, not only once it streams — 0.8.1: it used to read failing through a whole initial copy), and retries with a wait doubling 30s→10m (reset once it streams); its `/healthz` key is unregistered while it waits. Only state-store problems (open, ownership lock) still stop the daemon. Start-up stages (`sync.starting`), every pre-flight finding (`preflight.finding`), the table count (`sync.tables_selected`, ERROR on 0 with the reason), capture-install progress, and per-minute `copy.progress` / `stream.progress` lines are logged. |
 | Copy ETA measure | The rate is measured on **uncapped** work (rows × the table's bytes per row, so a table copying past a stale row estimate still counts); remaining and the progress ratio stay capped. A never-analysed table (no estimate) is weighed at the average bytes per row, not counted as done. Under 1% done, no ETA for the first 30 min (small-table set-up). |
+| Connection names | Every connection is named `replicare/<role>/<sync>/<target>` (PG `application_name` set after connect, failure ignored; MySQL `program_name` attribute); state store `replicare/state`, locks `replicare/lock/<sync>`. See §10. |
+| Quiet source | Per-target activity history (state store v10, 5-min slots, 7 days); while caught up, WARN `source.quiet` when no change for > max(`quiet_warning.minimum` 30m, 2× the week's longest quiet spell), after a day of history; PG/MySQL syncs, on by default. "Last change copied" in status/metrics/dashboard. See §10. |
+| `replicare doctor` | Read-only one-command diagnosis with a verdict per sync (daemon, capture, queues, last change, live write sample, sessions/locks/connections/slots, recent warnings); optional `engine.Doctor`, PG for now. See §10. |
 | Operator CLI live surface | **`status` live-by-default** (state store + live source/target counts + per-target delta backlog; `--no-live`, `--watch`) and **`verify`** (read-only source↔target convergence check, exit≠0 on drift; **chunked + key-level re-check on Postgres and MySQL** via optional `engine.ChunkVerifier`, `--sample`/`--table` for big DBs, whole-table elsewhere), both engine-neutral via optional **`engine.Verifier`** (PG/MySQL content hash; Redis **content hash by default** — key+type+canonical logical value, catches value drift; version-gap-safe via logical reads, not DUMP bytes; TTL excluded; pipelined). The no-Grafana path when replicare runs in the source cluster. Runtime image **`wolfi-base`** (not `scratch`) so `kubectl exec … -- replicare status <config>` needs no shell yet one exists. |
 | Config/deploy | **YAML (+ env overrides)**, single static binary + systemd; Helm later. Secrets inline+env; TLS per connection. Include/exclude + schema globs for selection. |
 | Docs site | **mdBook from `docs/`**, GitHub Pages via `.github/workflows/docs.yml`, at replicare.rudimk.com. **Never publish, mention or link CLAUDE.md or `.sisyphus/`; internal design notes live in `.sisyphus/`, never `docs/` (user pages only, no milestone vocabulary)**; outside-`docs/` files via `{{#include}}` with absolute links; `internal/docscheck` enforces links, anchors and the ban (§11). |

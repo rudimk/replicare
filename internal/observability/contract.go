@@ -124,6 +124,13 @@ const (
 	MetricIndexesBuilt         = "replicare_deferred_indexes_built"
 	MetricIndexBuildInfo       = "replicare_index_build_info"
 	MetricIndexBuildPhaseRatio = "replicare_index_build_phase_progress_ratio"
+
+	// Source activity (0.11.0): when the last change was copied, how many are copied, and
+	// whether the source has gone quiet for longer than usual (internal/activity).
+	MetricLastChangeCopied   = "replicare_last_change_copied_timestamp_seconds"
+	MetricChangesCopiedTotal = "replicare_changes_copied_total"
+	MetricSourceQuiet        = "replicare_source_quiet"
+	MetricSourceLongestQuiet = "replicare_source_longest_quiet_seconds"
 )
 
 // Metrics is the full metric registry. M6 asserts the running registry matches.
@@ -170,6 +177,10 @@ var Metrics = []Metric{
 	{MetricIndexesBuilt, Gauge, "Of those, how many have been built again and are usable", []string{LabelSync, LabelTarget}},
 	{MetricIndexBuildInfo, Gauge, "1 for the index being built right now, labelled with its table, name and build phase", []string{LabelSync, LabelTarget, LabelTable, LabelIndex, LabelPhase}},
 	{MetricIndexBuildPhaseRatio, Gauge, "How far the index build in flight is through its current phase, 0 to 1 (phases that report no progress read 0)", []string{LabelSync, LabelTarget}},
+	{MetricLastChangeCopied, Gauge, "When the sync last copied a change to the target (Unix seconds; absent until it first does)", []string{LabelSync, LabelTarget}},
+	{MetricChangesCopiedTotal, Counter, "Changes copied to the target while streaming (rows written or deleted)", []string{LabelSync, LabelTarget}},
+	{MetricSourceQuiet, Gauge, "1 while no change has arrived from the source for longer than usual although the sync is caught up, else 0; absent while the warning is off or there is under a day of history", []string{LabelSync, LabelTarget}},
+	{MetricSourceLongestQuiet, Gauge, "The longest spell with no changes from the source in the last 7 days, before the current one (seconds; absent until a day of history)", []string{LabelSync, LabelTarget}},
 	{MetricCatchupETA, Gauge, "Estimated seconds until the target's delta backlog is cleared at its current rate of shrinking (0: caught up; -1: not shrinking or target down)", []string{LabelSync, LabelTarget}},
 }
 
@@ -280,6 +291,14 @@ const (
 	EventCheckFailed    = "check.failed"
 	// EventCheckRoundDone: the regular check found every table matching the source.
 	EventCheckRoundDone = "check.round_done"
+	// EventSourceQuiet: no change has arrived from the source for longer than usual,
+	// although the sync is caught up (repeated every 30 minutes while it lasts).
+	EventSourceQuiet = "source.quiet"
+	// EventSourceActive: changes are arriving again after a quiet spell was warned about.
+	EventSourceActive = "source.active"
+	// EventActivityError: the source-activity record could not be read or written in the
+	// state store (retried; "last change copied" and the quiet warning may lag meanwhile).
+	EventActivityError = "source.activity_error"
 	// EventCheckProgress: once a minute while a check compares a table, how far it is.
 	EventCheckProgress = "check.progress"
 	// EventCheckSummary: once a minute while the regular check works, how many tables

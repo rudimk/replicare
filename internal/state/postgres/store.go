@@ -90,13 +90,21 @@ func buildDSN(cfg engine.ConnConfig) string {
 	if sslmode == "" {
 		sslmode = "prefer"
 	}
+	// Name the sessions (pg_stat_activity.application_name) so the database's own view
+	// says which are replicare's. A connection parameter is safe here: the state store
+	// needs jsonb, so it is never older than 9.4.
+	name := cfg.AppName
+	if name == "" {
+		name = engine.ConnName("state", "", "")
+	}
 	kv := map[string]string{
-		"host":     cfg.Host,
-		"port":     fmt.Sprintf("%d", port),
-		"dbname":   cfg.Database,
-		"user":     cfg.User,
-		"password": cfg.Password,
-		"sslmode":  sslmode,
+		"application_name": name,
+		"host":             cfg.Host,
+		"port":             fmt.Sprintf("%d", port),
+		"dbname":           cfg.Database,
+		"user":             cfg.User,
+		"password":         cfg.Password,
+		"sslmode":          sslmode,
 	}
 	keys := make([]string, 0, len(kv))
 	for k := range kv {

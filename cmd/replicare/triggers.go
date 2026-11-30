@@ -145,7 +145,7 @@ func restoreTriggersOn(ctx context.Context, cfg *config.Config, sync string, tar
 	if err != nil {
 		return 0, err
 	}
-	sk, err := eng.NewSink(ep.Conn.ConnConfig())
+	sk, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName("triggers", sync, string(target))))
 	if err != nil {
 		return 0, err
 	}

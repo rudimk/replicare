@@ -62,6 +62,9 @@ func (d *Daemon) buildSyncer(ctx context.Context, sync *config.Sync, targetName 
 	// The regular check of every table (on by default for Postgres and MySQL; never on a
 	// target that is an active-active member).
 	syncer.RegularCheck = d.cfg.ChecksRegularly(sync, targetName)
+	// The quiet-source warning (Postgres and MySQL; reads and writes only the state store).
+	syncer.QuietWarning = d.cfg.WarnsWhenQuiet(sync)
+	syncer.QuietMinimum = sync.QuietMinimum()
 	syncer.CheckInterval = sync.CheckInterval()
 	// Neither check touches a table another job in the config also writes to on this
 	// target: its rows would look extra here, and repairing them would delete them.
@@ -77,7 +80,7 @@ func (d *Daemon) buildSyncer(ctx context.Context, sync *config.Sync, targetName 
 		if err != nil {
 			return nil, err
 		}
-		s, err := eng.NewSink(tgtEp.Conn.ConnConfig())
+		s, err := eng.NewSink(engine.Named(tgtEp.Conn.ConnConfig(), engine.ConnName("background", sync.Name, targetName)))
 		if err != nil {
 			return nil, err
 		}
@@ -142,11 +145,12 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 
 	stage := time.Now()
 	d.logStage(ctx, name, targetName, "connecting to the source and the target")
-	source, err := d.openSource(ctx, eng, srcEp, &closers)
+	connName := func(role string) string { return engine.ConnName(role, name, targetName) }
+	source, err := d.openSource(ctx, eng, srcEp, connName("stream"), &closers)
 	if err != nil {
 		return fail(fmt.Errorf("connect source: %w", err))
 	}
-	sink, err := d.openSink(ctx, eng, tgtEp, &closers)
+	sink, err := d.openSink(ctx, eng, tgtEp, connName("stream"), &closers)
 	if err != nil {
 		return fail(fmt.Errorf("connect target: %w", err))
 	}
@@ -166,11 +170,11 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 	d.logStage(ctx, name, targetName, fmt.Sprintf("connected (%s); opening %d copy connection pairs", since(stage), poolN))
 	workers := make([]copy.Worker, 0, poolN)
 	for i := 0; i < poolN; i++ {
-		ws, err := d.openSource(ctx, eng, srcEp, &closers)
+		ws, err := d.openSource(ctx, eng, srcEp, connName("worker"), &closers)
 		if err != nil {
 			return fail(fmt.Errorf("connect copy source: %w", err))
 		}
-		wk, err := d.openSink(ctx, eng, tgtEp, &closers)
+		wk, err := d.openSink(ctx, eng, tgtEp, connName("worker"), &closers)
 		if err != nil {
 			return fail(fmt.Errorf("connect copy target: %w", err))
 		}
@@ -263,6 +267,9 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 		ClusterMode:      clusterMode,
 		NodeID:           srcNodeID,
 		SyncSequences:    syncSequences,
+		// Record how many changes are copied and when the last one was. Not for Redis:
+		// every pass copies every key again, so it never looks quiet.
+		Activity: srcEp.Engine == "postgres" || srcEp.Engine == "mysql",
 	}
 	// Mark the streaming-liveness heartbeat once per pass (runSync registers the
 	// key after bring-up); lets /healthz restart a wedged pod.
@@ -271,7 +278,7 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 	// The leftover-track sweep runs in the background on short-lived connections of its
 	// own, never inside a streaming pass.
 	syncer.OpenSource = func(ctx context.Context) (engine.Source, error) {
-		s, err := eng.NewSource(srcEp.Conn.ConnConfig())
+		s, err := eng.NewSource(engine.Named(srcEp.Conn.ConnConfig(), connName("background")))
 		if err != nil {
 			return nil, err
 		}
@@ -308,8 +315,8 @@ func enableClusterReads(src engine.Source, nodeID string) error {
 	return nil
 }
 
-func (d *Daemon) openSource(ctx context.Context, eng engine.Engine, ep *config.Endpoint, closers *[]func()) (engine.Source, error) {
-	s, err := eng.NewSource(ep.Conn.ConnConfig())
+func (d *Daemon) openSource(ctx context.Context, eng engine.Engine, ep *config.Endpoint, name string, closers *[]func()) (engine.Source, error) {
+	s, err := eng.NewSource(engine.Named(ep.Conn.ConnConfig(), name))
 	if err != nil {
 		return nil, err
 	}
@@ -320,8 +327,8 @@ func (d *Daemon) openSource(ctx context.Context, eng engine.Engine, ep *config.E
 	return s, nil
 }
 
-func (d *Daemon) openSink(ctx context.Context, eng engine.Engine, ep *config.Endpoint, closers *[]func()) (engine.Sink, error) {
-	s, err := eng.NewSink(ep.Conn.ConnConfig())
+func (d *Daemon) openSink(ctx context.Context, eng engine.Engine, ep *config.Endpoint, name string, closers *[]func()) (engine.Sink, error) {
+	s, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), name))
 	if err != nil {
 		return nil, err
 	}

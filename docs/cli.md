@@ -106,6 +106,19 @@ databases and shows with `--no-live` too:
     not confirmed: public.blobs: failed (the comparison could not run: ...)
 ```
 
+A `last change copied` line per target says when the last change reached it, and to which table.
+Once the sync has a day of history, a second line says what's usual for that source(about how many
+changes an hour, and the longest spell without any in the last 7 days), and a `[WARN] source
+quiet` line appears when the current spell is longer than that(see
+[`quiet_warning`](configuration.md#warning-when-the-source-goes-quiet-quiet_warning)). These come
+from the state store, so they show with `--no-live` too:
+
+```
+  last change copied to warehouse: 2026-11-30 08:59:56 UTC, 3h 24m ago (public.job_runs, 1 row)
+    usual for warehouse over the last 7 days: about 1,912 changes an hour, longest spell without changes 15m
+  [WARN] source quiet for warehouse: no change copied for 3h 24m, longer than usual (warned after 30m). ...
+```
+
 `status` is live by default. Unless `--no-live` is passed, it also connects to the sync's
 source and targets to add signals that only live in the databases, which is the visibility
 an operator would otherwise get from Grafana:
@@ -245,6 +258,64 @@ then a full check of the tables that matter most, with `--table`, at a quiet tim
 > ⚠️ Rows still waiting in the delta queue differ until they're applied. The re-check handles
 > rows that arrive within `--recheck-after`; a sync that's far behind will still show drift, and
 > the fix is to let it catch up(see `replicare status`) and check again.
+
+## `doctor <config> [--sync <name>] [--watch <dur>] [--json]`
+
+```sh
+replicare doctor config.yml                    # every enabled sync, at the same time
+replicare doctor config.yml --sync pg-pipeline # one sync(a paused one too, when named)
+replicare doctor config.yml --watch 60s        # watch the source's writes for longer
+replicare doctor config.yml --json             # machine-readable, with the facts behind it
+```
+
+`doctor` answers one question: is `replicare` fine, and if data isn't arriving, why not? It
+reads the state store, the source and each target, watches the source's writes for a while(20
+seconds by default), and prints a one-line verdict per sync, then what it found, most serious
+first:
+
+```
+sync warehouse
+  WARN: replicare is caught up and fine, but the source has stopped changing: no change for 3h 24m, longer than usual. Check what writes to the source.
+
+  WARN     target warehouse: the last change was copied 3h 24m ago (2026-11-30 08:59:56 UTC, public.job_runs): longer than usual (in the last 7 days the longest spell without changes was 15m)
+  INFO     source app: the server has 40 of 100 connections in use; 6 of this database's are replicare's (replicare/stream/warehouse/warehouse: 1, ...)
+  INFO     source app: nothing was written to the tables the sync reads in 20s, and nothing at all was written on the source's server
+  OK       daemon: a daemon is running this sync (replicare/lock/warehouse from 10.0.0.5, connected 3h ago)
+  OK       daemon: streaming; last pass finished 2s ago
+  OK       source app: capture is in place and switched on for all 820 tables the sync reads
+  OK       target warehouse: nothing is waiting to be copied
+```
+
+What it looks at:
+
+- **Whether a daemon is running the sync**: who holds the sync's lock in the state store(read
+  without taking it, so it can't get in a starting daemon's way), and when the last streaming
+  pass finished.
+- **Capture on the source**: every table the sync reads has its trigger in place and switched on.
+  It also flags database or role settings that put sessions in replica mode, since writes made in
+  those sessions skip triggers, so capture misses them.
+- **Changes waiting** for each target: how many, on how many tables, and how long the oldest has
+  waited.
+- **When the last change was copied**, and whether the quiet spell since is longer than usual.
+- **Whether the source is being written right now**: it reads the source's write counters at the
+  start and again at the end of `--watch`, and compares rows written to the tables the sync reads
+  with changes captured. Postgres's write statistics can lag about 10 seconds, so rows written but
+  not captured is only a warning that says to run `doctor` again.
+- **On each end**: sessions waiting for a lock(and who holds it), sessions running for over 10
+  minutes, connections in use against the server's limit(with `replicare`'s own by name), and
+  replication slots nobody reads that hold more than 1 GiB of write log, which can fill a disk.
+- **Warnings and errors from the last hour**, tables that need a fresh copy, indexes still being
+  built again, target triggers switched off, and tables the data check hasn't confirmed.
+
+It only reads. Every query is on a catalog, a statistics view or a change queue that holds rows,
+under a 30-second limit the server enforces; nothing reads a user table, so it's quick on a large
+schema. It opens one connection to the source and one to each target per sync, named
+`replicare/doctor/<sync>`. It needs no privilege beyond what the sync already has: with a role
+that can't see other users' sessions, those lines are simply missing.
+
+The database checks are for Postgres; on a MySQL or Redis sync, `doctor` reports what the state
+store knows. Exit codes: `0` when nothing is wrong(warnings included), `1` when there's a problem,
+`2` for a usage or config error, and `130` when interrupted.
 
 ## `capture install|remove <config> [--sync <name>]`
 

@@ -138,7 +138,7 @@ func reseedOneTarget(parent context.Context, ep *config.Endpoint, name string, s
 		fmt.Fprintf(stderr, "reseed-sequences: target %q: %v\n", name, err)
 		return 1
 	}
-	sink, err := eng.NewSink(ep.Conn.ConnConfig())
+	sink, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName("reseed-sequences", "", name)))
 	if err != nil {
 		fmt.Fprintf(stderr, "reseed-sequences: target %q: %v\n", name, err)
 		return 1

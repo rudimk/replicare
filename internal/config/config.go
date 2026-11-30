@@ -133,7 +133,55 @@ type Sync struct {
 	// sync streams, and repairs what differs. On by default for Postgres and MySQL syncs;
 	// see Check.
 	Check Check `yaml:"check"`
+	// QuietWarning warns when the source stops sending changes for longer than usual;
+	// see QuietWarning.
+	QuietWarning QuietWarning `yaml:"quiet_warning"`
 }
+
+// QuietWarning configures the quiet-source warning: while the sync is caught up, the
+// daemon warns (log, metric, dashboard, status) when no change has been copied for longer
+// than both Minimum and twice the longest quiet spell of the last week. It only reads the
+// sync's own state store; it adds no load on either database.
+type QuietWarning struct {
+	// Enabled: unset or true → on (Postgres and MySQL syncs); false → off.
+	Enabled *bool `yaml:"enabled"`
+	// Minimum is the shortest quiet spell warned about, whatever the history (default 30m).
+	Minimum Duration `yaml:"minimum"`
+}
+
+// WarnsWhenQuiet reports whether the sync warns about a quiet source: on unless turned
+// off, Postgres and MySQL only (Redis copies every key on every pass, so it is never
+// quiet).
+func (c *Config) WarnsWhenQuiet(s *Sync) bool {
+	if s.QuietWarning.Enabled != nil && !*s.QuietWarning.Enabled {
+		return false
+	}
+	src := c.Sources[s.Source]
+	return src != nil && (src.Engine == "postgres" || src.Engine == "mysql")
+}
+
+// QuietWarningFor says, for the sync named, whether it warns about a quiet source and
+// the shortest quiet spell it warns about (status reports use it). An unknown sync: on,
+// with the default minimum.
+func (c *Config) QuietWarningFor(name string) (bool, time.Duration) {
+	for _, s := range c.Syncs {
+		if s.Name == name {
+			return c.WarnsWhenQuiet(s), s.QuietMinimum()
+		}
+	}
+	return true, defaultQuietMinimum
+}
+
+// QuietMinimum returns the shortest quiet spell the sync warns about.
+func (s *Sync) QuietMinimum() time.Duration {
+	if s.QuietWarning.Minimum > 0 {
+		return time.Duration(s.QuietWarning.Minimum)
+	}
+	return defaultQuietMinimum
+}
+
+// defaultQuietMinimum is QuietWarning.Minimum's default (activity.DefaultMinimum).
+const defaultQuietMinimum = 30 * time.Minute
 
 // Check configures the regular check: once the target has caught up, the daemon compares
 // every table with the source, one table and one key range at a time on connections of
@@ -651,6 +699,12 @@ func (c *Config) Validate() error {
 		}
 		if s.Check.Interval < 0 || s.Check.Pause < 0 || s.Check.ChunkRows < 0 {
 			return fmt.Errorf("sync %q: check.interval, check.pause and check.chunk_rows cannot be negative", s.Name)
+		}
+		if qe := s.QuietWarning.Enabled; qe != nil && *qe && src.Engine != "postgres" && src.Engine != "mysql" {
+			return fmt.Errorf("sync %q: quiet_warning is only supported for postgres and mysql syncs (this one is %q)", s.Name, src.Engine)
+		}
+		if s.QuietWarning.Minimum < 0 {
+			return fmt.Errorf("sync %q: quiet_warning.minimum cannot be negative", s.Name)
 		}
 
 		// Skipping the initial copy relies on trigger capture (every change since capture

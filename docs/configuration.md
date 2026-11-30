@@ -456,6 +456,44 @@ It's left off, or refused if set to `true`, in two cases:
 
 It's for Postgres and MySQL syncs; on a Redis sync it's off, and `true` is refused.
 
+### Warning when the source goes quiet: `quiet_warning`
+
+When nothing is waiting to be copied, every other signal says the sync is fine, which it is. But
+it can't say that the source has stopped changing because whatever writes to it has stopped. So
+each sync keeps a week of history of how many changes it copies, in 5-minute slots, in the state
+store. When nothing has arrived for longer than usual, it warns. On by default for Postgres and
+MySQL syncs:
+
+```yaml
+syncs:
+  - name: app-to-warehouse
+    # ...
+    quiet_warning:
+      enabled: true    # default; false turns it off
+      minimum: 30m     # default; the shortest quiet spell ever warned about
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | on | `false` turns the warning off for this sync. |
+| `minimum` | `30m` | The shortest quiet spell warned about, whatever the history. |
+
+"Longer than usual" means longer than both `minimum` and twice the longest spell without changes
+in the last 7 days. A source that's quiet every night isn't flagged at night, and a source that
+has never gone 5 minutes without a change is flagged after `minimum`. It only warns while the
+target has caught up: changes waiting to be copied mean the source is still sending them, and the
+lag shows that instead. It needs a day of history first, so it stays silent for a day after a sync
+starts.
+
+When it fires, a `source.quiet` WARN is logged with how long it's been quiet, the last table that
+changed, and what's usual, and it's repeated every 30 minutes while it lasts. When changes arrive
+again, `source.active` is logged. The dashboard's "Source activity" row and `replicare status`
+show the same.
+
+It reads and writes only the state store: one small write a minute per target, and nothing on
+either database. It's for Postgres and MySQL syncs; on a Redis sync, where every pass copies every
+key again, it's off, and `true` is refused.
+
 ### Pausing a sync: `enabled`
 
 `enabled` is a per-pipeline pause switch, and it's a pure opt-out. Leave it out(or set it to

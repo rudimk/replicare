@@ -110,6 +110,13 @@ config:
       # check:
       #   enabled: false    # turns it off
       #   interval: 24h     # default
+      # Warns (log, metric, dashboard, status) when no change has arrived from the source
+      # for longer than usual while the target is caught up: the source itself has stopped
+      # changing (Postgres and MySQL, on by default; reads only the state store). See
+      # https://replicare.rudimk.com/configuration.html#warning-when-the-source-goes-quiet-quiet_warning
+      # quiet_warning:
+      #   enabled: false    # turns it off
+      #   minimum: 30m      # default; the shortest quiet spell warned about
       # The target's own triggers (Postgres, on by default) don't fire on replicare's
       # writes: skipped via replica mode where allowed, else switched off while the sync
       # runs and switched back on when it is paused. false lets them fire, as before. See

@@ -118,6 +118,7 @@ func (s *Syncer) monitorProgressLog(ctx context.Context) {
 			return
 		case <-t.C:
 			s.logStreamProgress(ctx) // writes at most once per progressLogInterval
+			s.tickActivity(ctx)      // writes to the state store about once a minute
 		}
 	}
 }

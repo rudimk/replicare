@@ -150,7 +150,7 @@
   },
   "timepicker": {},
   "timezone": "",
-  "title": "replicare \u2014 replication overview",
+  "title": "replicare — replication overview",
   "uid": "replicare-overview",
   "version": 2,
   "weekStart": "",
@@ -250,7 +250,7 @@
         "defaults": {
           "unit": "dtdurations",
           "decimals": 0,
-          "noValue": "Working it out\u2026",
+          "noValue": "Working it out…",
           "color": {
             "mode": "thresholds"
           },
@@ -1104,7 +1104,7 @@
           },
           "editorMode": "code",
           "expr": "max by (sync, target) (replicare_sync_tables{sync=~\"$sync\", target=~\"$target\"})",
-          "legendFormat": "{{sync}} \u2192 {{target}}",
+          "legendFormat": "{{sync}} → {{target}}",
           "range": true,
           "instant": false,
           "refId": "A"
@@ -1298,13 +1298,287 @@
     },
     {
       "type": "row",
-      "title": "Data match (regular check)",
+      "title": "Source activity",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 31
+      },
+      "id": 59,
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "title": "Since the last change copied",
+      "description": "How long ago each sync last copied a change to its target. It grows whenever the source sends nothing: normal for a while on a quiet source, a problem when it keeps growing on a busy one (see Source quiet?). It is not lag: lag is how long changes wait, this is how long since one arrived.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 9,
+        "x": 0,
+        "y": 32
+      },
+      "id": 60,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "No change copied yet"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "time() - max by (sync, target) (replicare_last_change_copied_timestamp_seconds{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Source quiet?",
+      "description": "QUIET when no change has arrived for longer than usual although the sync is caught up: nothing is waiting to be copied, so the source itself has stopped changing; check what writes to it. Usual = more than both quiet_warning.minimum (30m) and twice the longest spell without changes in the last 7 days. Blank for a day after a sync starts, while it learns what is usual, and when quiet_warning is off.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 9,
+        "y": 32
+      },
+      "id": 61,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "noValue": "Learning (under a day of history) or off",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "OK",
+                  "color": "green",
+                  "index": 0
+                },
+                "1": {
+                  "text": "QUIET",
+                  "color": "red",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (sync, target) (replicare_source_quiet{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Longest quiet spell (last 7 days)",
+      "description": "The longest spell without changes from the source in the last 7 days, before the current one. The quiet warning goes off at twice this (or quiet_warning.minimum, whichever is longer).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 7,
+        "x": 17,
+        "y": 32
+      },
+      "id": 62,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "noValue": "Learning (under a day of history)"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (sync, target) (replicare_source_longest_quiet_seconds{sync=~\"$sync\", target=~\"$target\"})",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": false,
+          "instant": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Changes copied per minute",
+      "description": "Changes (rows written or deleted) copied to each target per minute while streaming. A drop to zero that lasts means the source has stopped sending changes, or (with a growing backlog) that replicare cannot keep up; the lag and backlog panels tell which.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 37
+      },
+      "id": 63,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "sum by (sync, target) (rate(replicare_changes_copied_total{sync=~\"$sync\", target=~\"$target\"}[5m])) * 60",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Data match (regular check)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 45
       },
       "id": 52,
       "panels": []
@@ -1321,7 +1595,7 @@
         "h": 5,
         "w": 5,
         "x": 0,
-        "y": 32
+        "y": 46
       },
       "id": 53,
       "fieldConfig": {
@@ -1395,7 +1669,7 @@
         "h": 5,
         "w": 5,
         "x": 5,
-        "y": 32
+        "y": 46
       },
       "id": 54,
       "fieldConfig": {
@@ -1458,7 +1732,7 @@
         "h": 5,
         "w": 8,
         "x": 10,
-        "y": 32
+        "y": 46
       },
       "id": 55,
       "fieldConfig": {
@@ -1605,7 +1879,7 @@
         "h": 5,
         "w": 6,
         "x": 18,
-        "y": 32
+        "y": 46
       },
       "id": 58,
       "fieldConfig": {
@@ -1641,7 +1915,7 @@
           },
           "editorMode": "code",
           "expr": "max by (target, table) (replicare_check_rows_compared{sync=~\"$sync\", target=~\"$target\"})",
-          "legendFormat": "{{table}} \u2192 {{target}}",
+          "legendFormat": "{{table}} → {{target}}",
           "range": false,
           "instant": true,
           "refId": "A"
@@ -1660,7 +1934,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 37
+        "y": 51
       },
       "id": 56,
       "fieldConfig": {
@@ -1729,7 +2003,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 37
+        "y": 51
       },
       "id": 57,
       "fieldConfig": {
@@ -1774,7 +2048,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 45
+        "y": 59
       },
       "id": 1,
       "panels": []
@@ -1782,7 +2056,7 @@
     {
       "type": "stat",
       "title": "Source up",
-      "description": "replicare_source_up \u2014 is the source database reachable by the controller? DOWN if any selected sync's source is unreachable.",
+      "description": "replicare_source_up — is the source database reachable by the controller? DOWN if any selected sync's source is unreachable.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1791,7 +2065,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 46
+        "y": 60
       },
       "id": 2,
       "fieldConfig": {
@@ -1870,7 +2144,7 @@
     {
       "type": "stat",
       "title": "Source DB size (whole)",
-      "description": "replicare_source_db_bytes \u2014 on-disk size of the WHOLE source database (Postgres pg_database_size / MySQL information_schema). Includes replicare's capture schema + delta bloat and any unreplicated tables, so it usually exceeds the target.",
+      "description": "replicare_source_db_bytes — on-disk size of the WHOLE source database (Postgres pg_database_size / MySQL information_schema). Includes replicare's capture schema + delta bloat and any unreplicated tables, so it usually exceeds the target.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1879,7 +2153,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 46
+        "y": 60
       },
       "id": 3,
       "fieldConfig": {
@@ -1932,7 +2206,7 @@
     {
       "type": "stat",
       "title": "Source replicated size",
-      "description": "replicare_source_replicated_bytes \u2014 on-disk size of JUST the replicated tables (heap+indexes+TOAST). The apples-to-apples comparison with the target's replicated size.",
+      "description": "replicare_source_replicated_bytes — on-disk size of JUST the replicated tables (heap+indexes+TOAST). The apples-to-apples comparison with the target's replicated size.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1941,7 +2215,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 46
+        "y": 60
       },
       "id": 4,
       "fieldConfig": {
@@ -2003,7 +2277,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 50
+        "y": 64
       },
       "id": 5,
       "fieldConfig": {
@@ -2072,7 +2346,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 58
+        "y": 72
       },
       "id": 6,
       "panels": []
@@ -2080,7 +2354,7 @@
     {
       "type": "stat",
       "title": "Targets up",
-      "description": "replicare_target_up \u2014 are the replication targets reachable? DOWN if any selected target is unreachable.",
+      "description": "replicare_target_up — are the replication targets reachable? DOWN if any selected target is unreachable.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2089,7 +2363,7 @@
         "h": 4,
         "w": 8,
         "x": 0,
-        "y": 59
+        "y": 73
       },
       "id": 7,
       "fieldConfig": {
@@ -2168,7 +2442,7 @@
     {
       "type": "stat",
       "title": "Target DB size (whole)",
-      "description": "replicare_target_db_bytes \u2014 on-disk size of the WHOLE target database. The state store, when co-located, is a SEPARATE database and is not counted here.",
+      "description": "replicare_target_db_bytes — on-disk size of the WHOLE target database. The state store, when co-located, is a SEPARATE database and is not counted here.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2177,7 +2451,7 @@
         "h": 4,
         "w": 8,
         "x": 8,
-        "y": 59
+        "y": 73
       },
       "id": 8,
       "fieldConfig": {
@@ -2230,7 +2504,7 @@
     {
       "type": "stat",
       "title": "Target replicated size",
-      "description": "replicare_target_replicated_bytes \u2014 on-disk size of JUST the replicated tables. On a caught-up sync this converges with the source's replicated size even when the whole-DB sizes differ.",
+      "description": "replicare_target_replicated_bytes — on-disk size of JUST the replicated tables. On a caught-up sync this converges with the source's replicated size even when the whole-DB sizes differ.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2239,7 +2513,7 @@
         "h": 4,
         "w": 8,
         "x": 16,
-        "y": 59
+        "y": 73
       },
       "id": 9,
       "fieldConfig": {
@@ -2301,7 +2575,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 63
+        "y": 77
       },
       "id": 10,
       "fieldConfig": {
@@ -2370,7 +2644,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 71
+        "y": 85
       },
       "id": 11,
       "panels": []
@@ -2387,7 +2661,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 72
+        "y": 86
       },
       "id": 12,
       "fieldConfig": {
@@ -2457,14 +2731,14 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 72
+        "y": 86
       },
       "id": 13,
       "fieldConfig": {
         "defaults": {
           "unit": "dtdurations",
           "decimals": 0,
-          "noValue": "Working it out\u2026",
+          "noValue": "Working it out…",
           "color": {
             "mode": "thresholds"
           },
@@ -2529,7 +2803,7 @@
     {
       "type": "timeseries",
       "title": "Inflow vs drain (rows/s)",
-      "description": "Drain = apply throughput. Inflow \u2248 throughput + d(backlog)/dt (the rate deltas are arriving). Inflow above drain means the backlog is growing.",
+      "description": "Drain = changes copied per second (from replicare_changes_copied_total). Inflow ≈ drain + how fast the backlog grows: the rate changes are arriving. Inflow above drain means the backlog is growing; both at zero means the source is sending nothing.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2538,7 +2812,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 72
+        "y": 86
       },
       "id": 14,
       "fieldConfig": {
@@ -2579,7 +2853,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(replicare_throughput_rows_per_second{sync=~\"$sync\"})",
+          "expr": "sum(rate(replicare_changes_copied_total{sync=~\"$sync\", target=~\"$target\"}[5m]))",
           "legendFormat": "drain (apply)",
           "range": true,
           "refId": "A"
@@ -2590,7 +2864,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "sum(replicare_throughput_rows_per_second{sync=~\"$sync\"}) + sum(rate(replicare_delta_backlog_rows{sync=~\"$sync\", target=~\"$target\"}[5m]))",
+          "expr": "sum(rate(replicare_changes_copied_total{sync=~\"$sync\", target=~\"$target\"}[5m])) + sum(rate(replicare_delta_backlog_rows{sync=~\"$sync\", target=~\"$target\"}[5m]))",
           "legendFormat": "inflow (arriving)",
           "range": true,
           "refId": "B"
@@ -2600,7 +2874,7 @@
     {
       "type": "timeseries",
       "title": "Replication lag (per table)",
-      "description": "replicare_replication_lag_seconds per table \u2014 age of the oldest un-applied change.",
+      "description": "replicare_replication_lag_seconds per table — age of the oldest un-applied change.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2609,7 +2883,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 80
+        "y": 94
       },
       "id": 15,
       "fieldConfig": {
@@ -2664,7 +2938,7 @@
     {
       "type": "timeseries",
       "title": "Total delta backlog (rows)",
-      "description": "sum of unconsumed delta rows across the selection \u2014 the whole queue still to apply.",
+      "description": "sum of unconsumed delta rows across the selection — the whole queue still to apply.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2673,7 +2947,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 80
+        "y": 94
       },
       "id": 16,
       "fieldConfig": {
@@ -2730,7 +3004,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 88
+        "y": 102
       },
       "id": 17,
       "panels": []
@@ -2738,7 +3012,7 @@
     {
       "type": "timeseries",
       "title": "Replication lag (per component)",
-      "description": "Worst lag within each FK connected component (CLAUDE.md \u00a78.1) \u2014 the unit of ordering/parallelism. Use it to see which component is behind.",
+      "description": "Worst lag within each FK connected component (CLAUDE.md §8.1) — the unit of ordering/parallelism. Use it to see which component is behind.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2747,7 +3021,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 89
+        "y": 103
       },
       "id": 18,
       "fieldConfig": {
@@ -2811,7 +3085,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 89
+        "y": 103
       },
       "id": 19,
       "fieldConfig": {
@@ -2871,7 +3145,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 97
+        "y": 111
       },
       "id": 20,
       "panels": []
@@ -2879,7 +3153,7 @@
     {
       "type": "timeseries",
       "title": "Delta backlog rows (per table)",
-      "description": "Unconsumed delta rows per table. Spikes on churn, drains toward 0 \u2014 the catch-up view.",
+      "description": "Unconsumed delta rows per table. Spikes on churn, drains toward 0 — the catch-up view.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -2888,7 +3162,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 98
+        "y": 112
       },
       "id": 21,
       "fieldConfig": {
@@ -2952,7 +3226,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 98
+        "y": 112
       },
       "id": 22,
       "fieldConfig": {
@@ -3007,7 +3281,7 @@
     {
       "type": "timeseries",
       "title": "Delta backlog bytes (per table)",
-      "description": "Estimated unconsumed delta bytes per table \u2014 the source-footprint signal.",
+      "description": "Estimated unconsumed delta bytes per table — the source-footprint signal.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3016,7 +3290,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 106
+        "y": 120
       },
       "id": 23,
       "fieldConfig": {
@@ -3076,7 +3350,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 114
+        "y": 128
       },
       "id": 27,
       "panels": []
@@ -3093,7 +3367,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 115
+        "y": 129
       },
       "id": 28,
       "fieldConfig": {
@@ -3154,7 +3428,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 115
+        "y": 129
       },
       "id": 29,
       "fieldConfig": {
@@ -3211,7 +3485,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 123
+        "y": 137
       },
       "id": 30,
       "panels": []
@@ -3228,7 +3502,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 124
+        "y": 138
       },
       "id": 31,
       "fieldConfig": {
@@ -3280,7 +3554,7 @@
     {
       "type": "timeseries",
       "title": "Delta purge rate (per table)",
-      "description": "rate(replicare_delta_purged_total) \u2014 consumed deltas being reclaimed.",
+      "description": "rate(replicare_delta_purged_total) — consumed deltas being reclaimed.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -3289,7 +3563,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 124
+        "y": 138
       },
       "id": 32,
       "fieldConfig": {
@@ -3350,7 +3624,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 124
+        "y": 138
       },
       "id": 33,
       "fieldConfig": {
@@ -3416,7 +3690,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 132
+        "y": 146
       },
       "id": 45,
       "fieldConfig": {
@@ -3477,7 +3751,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 132
+        "y": 146
       },
       "id": 46,
       "fieldConfig": {

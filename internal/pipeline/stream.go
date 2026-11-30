@@ -67,6 +67,9 @@ func (s *Syncer) Stream(ctx context.Context) error {
 		case <-ticker.C:
 			err := s.streamOnce(ctx)
 			s.logStreamProgress(ctx)
+			if !s.monitorOn.Load() {
+				s.tickActivity(ctx)
+			}
 			// Heartbeat on every completed iteration — success OR handled error —
 			// so a liveness probe distinguishes a cycling loop (healthy, even when
 			// the target is down and each pass errors) from a wedged one that never
@@ -108,12 +111,17 @@ func (s *Syncer) streamOnce(ctx context.Context) error {
 
 	drainStart := time.Now()
 	consumed, drainErr := s.drainComponents(ctx, s.applyPool())
-	// Apply-batch latency + throughput (only meaningful when a pass did work).
+	// Apply-batch latency + throughput. A pass that copied nothing sets the throughput
+	// to 0: it used to keep the last busy pass's rate, so a source that had stopped
+	// sending changes still showed a steady flow on the dashboard (production, 0.10.4).
 	if drainErr == nil {
 		elapsed := time.Since(drainStart)
 		s.Tel.ObserveApplyBatch(s.Name, s.Target, elapsed.Seconds())
-		if consumed > 0 && elapsed > 0 {
+		switch {
+		case consumed > 0 && elapsed > 0:
 			s.Tel.SetThroughput(s.Name, float64(consumed)/elapsed.Seconds())
+		case consumed == 0:
+			s.Tel.SetThroughput(s.Name, 0)
 		}
 	}
 
@@ -263,6 +271,7 @@ func (s *Syncer) gcTombstones(ctx context.Context) {
 // recorder (keeps the core StateStore interface unchanged), and skips tables with 0 rows
 // so a caught-up table keeps its prior last-applied.
 func (s *Syncer) recordApplied(ctx context.Context, counts map[engine.TableRef]int) {
+	s.noteChanges(counts)
 	if len(counts) == 0 {
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,32 @@ type ConnConfig struct {
 	// canonicalization (DateStyle, TimeZone, extra_float_digits, ...) is applied
 	// by the implementation, not configured here (CLAUDE.md §4.2).
 	Params map[string]string
+	// AppName names the connections opened with this config, so a database's own view of
+	// its sessions (Postgres pg_stat_activity.application_name, MySQL's connection
+	// attributes) says which are replicare's and what each does (see ConnName). Empty =
+	// unnamed. Purely a label: an engine or server that cannot carry it connects anyway.
+	AppName string
+}
+
+// ConnName is the name replicare gives a connection: "replicare/<role>" followed by the
+// sync (or cluster edge) and the target it serves, when there is one, e.g.
+// "replicare/stream/orders/dst". role says what the connection does (stream, worker,
+// background, status, verify, doctor, …). Postgres keeps the first 63 bytes.
+func ConnName(role, sync, target string) string {
+	parts := []string{"replicare", role}
+	if sync != "" {
+		parts = append(parts, sync)
+	}
+	if target != "" {
+		parts = append(parts, target)
+	}
+	return strings.Join(parts, "/")
+}
+
+// Named returns cc with its connections named name (see ConnConfig.AppName).
+func Named(cc ConnConfig, name string) ConnConfig {
+	cc.AppName = name
+	return cc
 }
 
 // Engine is a database engine implementation (postgres, mysql, redis). It is the

@@ -231,6 +231,44 @@ func (t *Telemetry) AddCheckRequeued(sync string, target engine.TargetID, table 
 	}
 }
 
+// SetLastChange publishes when the sync last copied a change to the target.
+func (t *Telemetry) SetLastChange(sync string, target engine.TargetID, at time.Time) {
+	if t == nil || t.reg == nil || at.IsZero() {
+		return
+	}
+	t.reg.Gauge(observability.MetricLastChangeCopied).WithLabelValues(sync, string(target)).Set(float64(at.Unix()))
+}
+
+// AddChangesCopied counts changes copied to the target while streaming.
+func (t *Telemetry) AddChangesCopied(sync string, target engine.TargetID, n int64) {
+	if t == nil || t.reg == nil || n <= 0 {
+		return
+	}
+	t.reg.Counter(observability.MetricChangesCopiedTotal).WithLabelValues(sync, string(target)).Add(float64(n))
+}
+
+// SetSourceQuiet publishes the quiet-source warning: judged is false while there is too
+// little history (both series are removed), quiet whether no change has arrived for
+// longer than usual, longest the longest quiet spell of the last week.
+func (t *Telemetry) SetSourceQuiet(sync string, target engine.TargetID, judged, quiet bool, longest time.Duration) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	q := t.reg.Gauge(observability.MetricSourceQuiet)
+	l := t.reg.Gauge(observability.MetricSourceLongestQuiet)
+	if !judged {
+		q.DeleteLabelValues(sync, string(target))
+		l.DeleteLabelValues(sync, string(target))
+		return
+	}
+	v := 0.0
+	if quiet {
+		v = 1
+	}
+	q.WithLabelValues(sync, string(target)).Set(v)
+	l.WithLabelValues(sync, string(target)).Set(longest.Seconds())
+}
+
 // SetSyncStartFailed marks a sync target's start-up as failed and waiting to be retried
 // (true), or running (false).
 func (t *Telemetry) SetSyncStartFailed(sync, target string, failed bool) {

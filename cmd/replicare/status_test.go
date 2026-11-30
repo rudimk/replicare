@@ -156,3 +156,31 @@ func TestRenderReportsSkippedCopy(t *testing.T) {
 		t.Errorf("COPY column: a=%q b=%q, want skipped / done", aLine, bLine)
 	}
 }
+
+// TestRenderActivity: status says when the last change was copied to each target and to
+// which table, what is usual once there is a day of history, and warns when the source
+// has been quiet for longer than that.
+func TestRenderActivity(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 24, 0, 0, time.UTC)
+	rep := status.Report{Sync: "volaren", Activity: []status.ActivityStatus{
+		{Target: "young", LastChangeAt: now.Add(-2 * time.Minute), LastChangeTable: "public.a", LastChangeRows: 3},
+		{Target: "dst", LastChangeAt: time.Date(2026, 11, 30, 8, 59, 56, 0, time.UTC), LastChangeTable: "public.job_runs",
+			LastChangeRows: 1, Judged: true, UsualPerHour: 1912.4, LongestQuietSeconds: 900, Quiet: true, ThresholdSeconds: 1800},
+	}}
+	var out bytes.Buffer
+	renderReports(&out, []status.Report{rep}, false, now)
+	got := out.String()
+	for _, want := range []string{
+		"last change copied to young: 2026-11-30 12:22:00 UTC, 2m ago (public.a, 3 rows)",
+		"last change copied to dst: 2026-11-30 08:59:56 UTC, 3h 24m ago (public.job_runs, 1 row)",
+		"usual for dst over the last 7 days: about 1,912 changes an hour, longest spell without changes 15m",
+		"[WARN] source quiet for dst: no change copied for 3h 24m, longer than usual (warned after 30m)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("status output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "usual for young") {
+		t.Errorf("a target without a day of history should not show what is usual:\n%s", got)
+	}
+}
