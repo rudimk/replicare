@@ -318,6 +318,173 @@ The database checks are for Postgres; on a MySQL or Redis sync, `doctor` reports
 store knows. Exit codes: `0` when nothing is wrong(warnings included), `1` when there's a problem,
 `2` for a usage or config error, and `130` when interrupted.
 
+## `plan <config> [--sync <name>] [--json]`
+
+```sh
+replicare plan config.yml                 # every sync in the config, paused ones too
+replicare plan config.yml --sync forward  # one sync
+replicare plan config.yml --json          # machine-readable, every list in full
+```
+
+`plan` says what starting a sync would do, and what would stop it, before it is switched on. It
+reads both ends and changes nothing, so it can be run against production at any time, typically
+on a new sync added with `enabled: false`. For each sync and target:
+
+```
+sync forward (old)
+  READY: nothing blocks a start
+
+  Tables: the selection matches 2 tables; 1 with a primary key or unique key is replicated
+    skipped, no key: demo.notes (no primary key or usable unique key)
+  Capture on the source: 0 of 1 tables already have it; 1 get a trigger and a change queue when the sync starts
+  Connections on the source: replicare opens about 4 while copying and 3 while streaming; the server has 1 of 100 in use now
+
+  Target new:
+    Schema: 1 difference, none of them blocks the start:
+      WARN  demo.notes: skipped: no primary key or usable unique key
+    Copy: 1 table to copy, about 1,000 rows, 48.0 KiB (the source's own estimate); 0 already copied; 1 group of linked tables
+    Indexes: 1 plain index is dropped just before their table's copy and built again, one at a time, once the sync streams.
+      Each is saved in the state store and logged in full first. To build them yourself instead (with the daemon stopped):
+      replicare indexes restore demo.yml --sync forward --target new
+      dropped and rebuilt: demo.orders: orders_v
+    Triggers switched off while the sync runs: 1. They must be back on before the application writes to this target:
+      pause the sync (enabled: false) and restart, or stop the daemon and run
+      replicare triggers restore demo.yml --sync forward --target new
+      switched off: demo.orders: audit (back on: ALTER TABLE "demo"."orders" ENABLE ALWAYS TRIGGER "audit")
+    Connections: replicare opens about 4 while copying and 5 while streaming; the server has 2 of 100 in use now
+    Once it streams: every table is compared with the source again and again (check); it warns when the source goes quiet for longer than usual (quiet_warning)
+```
+
+What it reports:
+
+- **Tables**: how many the selection matches, and the ones skipped for having no key.
+- **Every schema difference** pre-flight finds between source and target, those that block the
+  start first(the same check as [`validate`](#validate-config)).
+- **Capture**: how many tables already have it, how many would get it, and anything that would
+  stop the install: the `replicare` schema missing with no right to create it, or a table without
+  `USAGE` on its schema, `SELECT` or `TRIGGER`.
+- **The copy left to do**: tables, rows and size from the source's own statistics(nothing is
+  counted), tables already copied, and the large tables read in storage order(see
+  [reading in storage order](operations.md#reading-in-storage-order)).
+- **The target's plain indexes** dropped before the copy and built again afterwards, and the ones
+  kept, with the command that builds them by hand(see
+  [target indexes during the first copy](operations.md#target-indexes-during-the-first-copy)).
+- **The target's own triggers**: those that skip `replicare`'s writes in replica mode(nothing on
+  the target changes), those switched off while the sync runs, each with the statement that
+  switches it back on, and those that block the start because the role may not switch them off(see
+  [the target's own triggers](operations.md#the-targets-own-triggers)).
+- **Connections** `replicare` opens on each end while copying and while streaming, against what each
+  server allows and has in use.
+
+Exit codes: `0` when nothing blocks a start, `1` when something does, `2` for a usage or config
+error, and `130` when interrupted.
+
+## `cutover check <config> [--sync <name>] [--target <name>] [--watch <dur>] [--json]`
+
+```sh
+replicare cutover check config.yml --sync forward               # every target of the sync
+replicare cutover check config.yml --sync forward --target new  # one target
+replicare cutover check config.yml --sync forward --watch 60s   # watch the source's writes for longer
+```
+
+`cutover check` says whether a target is ready to take over from its source, and what is left to
+do, with the exact command for each step. It brings together everything
+[Cutting Over](cutover.md) asks to check, reading the state store, the source and the target:
+
+```
+sync forward
+  READY to cut over to new: nothing to wait for; 1 step of the cutover left to do
+
+  The sync:
+    NOTE  1 table the selection matches has no primary key or unique key, so it isn't on the target. Give each a key and let the sync pick it up, or copy it by other means while writes are stopped
+            demo.notes
+    OK    a daemon is running this sync (replicare/lock/forward)
+    OK    capture is in place on the source for the 1 table the sync reads
+    OK    no rows written to the selected tables on the source in 20s. Postgres reports writes a few seconds late, so check again just before pausing the sync
+
+  Target new:
+    TODO  1 counter is behind the data on the target: an insert that takes its key from one fails with a duplicate key. Bring them up before the applications write (step 5)
+            demo.orders.id: next 1, largest 1000
+            replicare reseed-sequences demo.yml --sync forward --target new
+    NOTE  there is no way back: no sync in this config runs from new to the source. It's optional; the cutover page says how to set one up
+    OK    the 1 table is streaming
+    OK    no changes are waiting to be copied
+    OK    the 1 table matched the source when last compared (the longest ago 11s ago)
+
+  Not checked, by hand:
+    - every writer (applications, workers, scheduled jobs, admin tools) stops writing to the source, and is pointed at the target afterwards
+    - materialised views are refreshed on the target once the last changes have arrived
+    - everything that isn't table data (schema objects, views, functions, roles, grants) is on the target
+```
+
+Each line is one of:
+
+- **WAIT**: the target isn't ready yet. Wait for it, or fix it: no daemon running the sync, capture
+  missing on the source, tables still copying or created since the daemon started, tables waiting
+  for a fresh copy, changes still waiting to be copied, tables that didn't match the source or are
+  still waiting to be compared, or indexes still being built again.
+- **TODO**: a step of the cutover itself, with its command: stopping the source's writers if writes
+  are still arriving, switching the target's own triggers back on, bringing the counters up, and
+  for the way back, installing its capture on the target and removing this sync's from the source.
+- **NOTE**: worth knowing, doesn't stop the cutover: tables without a key, no way back, the regular
+  check off or not round every table yet(`verify` compares them all now).
+- **OK**: nothing to do.
+
+The way back is the sync in the same config that runs from the target to this sync's source; the
+check reads how much of its capture is on the target and whether it skips its initial copy.
+
+Counters are read without changing them: the next value of each identity or serial column's
+sequence on the target(Postgres) or each table's `AUTO_INCREMENT`(MySQL), against the largest value
+in the column. With [`sync_sequences`](configuration.md#keeping-dr-counters-warm-sync_sequences) on,
+they're not read. Like `doctor`, it watches the source's writes for `--watch`(20 seconds by
+default, `0` not to).
+
+It only reads, and opens one connection to each end per sync, named `replicare/cutover/<sync>`.
+Exit codes: `0` when every target checked is ready(steps of the cutover may be left), `1` when one
+isn't, `2` for a usage or config error, and `130` when interrupted.
+
+## `support-bundle <config> [--sync <name>] [--since <dur>] [--watch <dur>] [--out <file>]`
+
+```sh
+replicare support-bundle config.yml                    # replicare-support-<time>.tar.gz here
+replicare support-bundle config.yml --since 6h         # events from the last 6 hours
+replicare support-bundle config.yml --out /tmp/rc.tar.gz
+kubectl exec deploy/replicare -- replicare support-bundle /etc/replicare/config.yml --out - > rc.tar.gz
+```
+
+`support-bundle` writes one `.tar.gz` holding what's needed to see what `replicare` was doing, to
+attach to an issue or send to whoever is helping. It holds:
+
+| File | What's in it |
+|---|---|
+| `README.txt` | When and how it was made, the version, and what was left out |
+| `version.txt` | `replicare`'s version |
+| `config.yml` | The config file with its secrets replaced |
+| `syncs/<sync>/doctor.txt`, `doctor.json` | [`doctor`](#doctor-config---sync-name---watch-dur---json)'s report |
+| `syncs/<sync>/status.json` | The state store's view, as `status --no-live --json` |
+| `syncs/<sync>/events.json` | The events recorded over `--since`(an hour by default), newest first |
+| `syncs/<sync>/state.json` | Who holds the sync's lock, cursors, copy progress, checks, indexes taken down, triggers switched off, and a week of activity |
+| `errors.txt` | Anything that couldn't be read |
+
+It covers every enabled sync, or the one named with `--sync`.
+
+What's left out, since a bundle is meant to be shared:
+
+- **Secrets in the config**: the value of every key that names a password, secret, token, key,
+  credential or header, and the password in any connection string. A value set with `${VAR}`
+  keeps the variable's name only.
+- **Values from the replicated tables**: the examples of keys that differ in a check's message,
+  the key in a database error(`Key (email)=(…)`, `Duplicate entry '…'`), the statements other
+  sessions were running, and copy progress positions(they're keys).
+
+Names of schemas, tables, indexes, triggers, hosts and roles are kept, since they're needed to
+understand what happened; read the bundle before sharing it.
+
+It only reads. The file is written next to the name given and renamed when complete, readable only
+by its owner; `--out -` writes to standard output instead, for a container whose disk can't be
+written. Exit codes: `0` when written(`errors.txt` lists any part that couldn't be read), `1` when
+not, `2` for a usage or config error, and `130` when interrupted.
+
 ## `capture install|remove <config> [--sync <name>]`
 
 ```sh

@@ -171,3 +171,35 @@ func TestDoctorNoCapture(t *testing.T) {
 		t.Errorf("write sample = %+v, %v; want no capture count and no error", w, err)
 	}
 }
+
+// TestListTablesIntegration: ListTables returns exactly the tables introspection selects
+// (the selection applied, partitions listed by their parent only, no key needed).
+func TestListTablesIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	src := captureSource(t, ctx)
+	setupSourceTables(t, ctx, src,
+		"CREATE TABLE rc_it.keyed (id int PRIMARY KEY)",
+		"CREATE TABLE rc_it.keyless (v int)",
+		"CREATE TABLE rc_it.skip_me (id int PRIMARY KEY)")
+	sel := engine.Selection{Include: []string{"rc_it.*"}, Exclude: []string{"rc_it.skip_*"}}
+	got, err := src.ListTables(ctx, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, err := src.Introspect(ctx, sel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, tb := range schema.Tables {
+		want = append(want, tb.Ref.String())
+	}
+	var have []string
+	for _, r := range got {
+		have = append(have, r.String())
+	}
+	if strings.Join(have, ",") != strings.Join(want, ",") || len(have) != 2 {
+		t.Errorf("ListTables = %v, introspection = %v; want the same 2 tables", have, want)
+	}
+}

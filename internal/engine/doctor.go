@@ -117,3 +117,18 @@ type WriteSample struct {
 	// Captured counts changes captured into the change queues (source only).
 	Captured int64
 }
+
+// CapturePlanner is an optional Source capability behind `replicare plan`: what
+// installing capture on these tables would do, and what would stop it, without
+// installing anything.
+type CapturePlanner interface {
+	CapturePlan(ctx context.Context, tables []TableRef) (CapturePlan, error)
+}
+
+// CapturePlan says how many of the tables already have capture, how many would get it,
+// and each reason the install would fail (missing privileges, say).
+type CapturePlan struct {
+	Installed int
+	ToInstall int
+	Problems  []string
+}

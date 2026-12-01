@@ -35,6 +35,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVerify(args[1:], stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr)
+	case "plan":
+		return runPlan(args[1:], stdout, stderr)
+	case "cutover":
+		return runCutover(args[1:], stdout, stderr)
+	case "support-bundle":
+		return runSupportBundle(args[1:], stdout, stderr)
 	case "run":
 		return runDaemon(args[1:], stdout, stderr)
 	case "capture":
@@ -70,6 +76,9 @@ Commands:
   status <config>       Report phase, lag, live counts, delta backlog, events
   verify <config>       Read-only source<->target convergence spot-check
   doctor <config>       Is replicare fine, and if data isn't arriving, why not? (read-only; --sync, --watch, --json)
+  plan <config>         What starting a sync would do, and what would stop it (read-only; --sync, --json)
+  support-bundle <config>  Write one .tar.gz to share when asking for help: config without secrets, doctor, state, events (--sync, --since, --out)
+  cutover check <config>  Is the target ready to take over from the source, and what is left to do? (read-only; --sync, --target, --watch, --json)
   capture ... <config>  Install or remove source-side CDC capture
   reseed <config>       Flag a target for re-copy (--sync, --target)
   indexes restore <config>  Build again now the target indexes taken down for an initial copy (--sync, --target)

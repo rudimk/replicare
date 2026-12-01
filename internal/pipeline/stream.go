@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rudimk/replicare/internal/apply"
+	"github.com/rudimk/replicare/internal/copy"
 	"github.com/rudimk/replicare/internal/engine"
 	"github.com/rudimk/replicare/internal/observability/telemetry"
 	"github.com/rudimk/replicare/internal/reseed"
@@ -41,6 +42,15 @@ func (s *Syncer) Stream(ctx context.Context) error {
 	// background on connections of its own, once the target has caught up; never at the
 	// same time as the check above.
 	defer s.startRegularCheck(ctx)()
+	// Warn about tables the selection matches that were created after the sync started.
+	defer s.startNewTableWatch(ctx)()
+	// With apply_concurrency above 1 streaming applies over the copy pool, so it stays
+	// open (workers.go); otherwise it is closed once the sync streams.
+	if s.ApplyConcurrency > 1 && s.OpenWorkers != nil {
+		if err := s.ensureWorkers(ctx); err != nil {
+			s.log(ctx, "open the copy connections for apply_concurrency (applying on one connection meanwhile)", err)
+		}
+	}
 	interval := s.DrainInterval
 	if interval <= 0 {
 		interval = time.Second
@@ -66,6 +76,7 @@ func (s *Syncer) Stream(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 			err := s.streamOnce(ctx)
+			s.idleWorkers(ctx) // a reseed in the pass may have opened the copy pool
 			s.logStreamProgress(ctx)
 			if !s.monitorOn.Load() {
 				s.tickActivity(ctx)
@@ -393,6 +404,12 @@ func (s *Syncer) reportDrainFailure(ctx context.Context, cause error) {
 // reseedDeps builds the reseed orchestration dependencies from the Syncer.
 func (s *Syncer) reseedDeps() reseed.Deps {
 	return reseed.Deps{Src: s.Source, Sink: s.Sink, Workers: s.Workers, Store: s.Store,
+		OpenWorkers: func(ctx context.Context) ([]copy.Worker, error) {
+			if err := s.ensureWorkers(ctx); err != nil {
+				return nil, err
+			}
+			return s.Workers, nil
+		},
 		TargetsFor: s.purgeTargets,
 		BeforeCopy: func(ctx context.Context, tables []engine.TableRef) {
 			s.deferIndexesWith(ctx, tables, s.Heartbeat)

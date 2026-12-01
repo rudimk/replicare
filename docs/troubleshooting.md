@@ -76,6 +76,13 @@ The second is that it isn't matched by the selection. Check the sync's `include`
 globs(`schema.table`); `replicare validate` lists the tables it can replicate and the ones it
 skipped.
 
+The third is that the table was created after the sync started. A sync replicates the tables its
+selection matched when it started; one created later is picked up when the daemon restarts, which
+copies it first and then streams it. Every 5 minutes `replicare` looks for such tables and names
+them in a `sync.new_tables` warning, the "Tables created since the sync started" panel and
+[`cutover check`](cli.md#cutover-check-config---sync-name---target-name---watch-dur---json).
+`replicare plan` shows what the restart will copy.
+
 ## `capture remove` fails to drop a trigger
 
 Dropping a trigger needs table ownership. Postgres allows `CREATE TRIGGER` with just the
@@ -233,3 +240,7 @@ the operational wrinkles.
 
 Set `logging.level: debug` and `logging.format: text` for verbose, readable output while
 diagnosing a problem, and use `replicare status --json` for the full machine-readable state.
+
+To ask for help, [`replicare support-bundle`](cli.md#support-bundle-config---sync-name---since-dur---watch-dur---out-file)
+writes one file holding the config without its secrets, `doctor`'s report, the state store's view
+and the recent events of each sync, with values from the replicated tables left out.

@@ -36,8 +36,11 @@ type Deps struct {
 	Src     engine.Source
 	Sink    engine.Sink
 	Workers []copy.Worker
-	Store   state.StateStore
-	Log     *slog.Logger
+	// OpenWorkers opens the copy pool when Workers is empty (the pipeline opens it on
+	// demand).
+	OpenWorkers func(ctx context.Context) ([]copy.Worker, error)
+	Store       state.StateStore
+	Log         *slog.Logger
 	// BeforeCopy, if set, runs after a reseed has emptied the target tables and before
 	// it copies them again: the pipeline takes the target's plain indexes down here. Not
 	// earlier, since emptying a parent table checks every child for references, which
@@ -172,6 +175,13 @@ func Run(ctx context.Context, d Deps, syncName string, target engine.TargetID,
 	tablesTopo []engine.TableRef, opts engine.ChunkOptions) error {
 	if len(tablesTopo) == 0 {
 		return nil
+	}
+	if len(d.Workers) == 0 && d.OpenWorkers != nil {
+		ws, err := d.OpenWorkers(ctx)
+		if err != nil {
+			return fmt.Errorf("reseed %s: %w", target, err)
+		}
+		d.Workers = ws
 	}
 	if len(d.Workers) == 0 {
 		return fmt.Errorf("reseed %s: no copy workers", target)

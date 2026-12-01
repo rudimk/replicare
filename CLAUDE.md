@@ -125,7 +125,11 @@ We use **triggers**, modeled on how **Bucardo** works:
   query on that table behind it** — a restart once froze all queries on a busy table for minutes.
   So: (1) a restart **does not touch a trigger that is already correct** (checked in `pg_trigger`:
   name, function, AFTER ROW I/U/D, enabled, WHEN guard iff cluster) — the function body is
-  `CREATE OR REPLACE`d, which needs no lock on the user's table; (2) every install/remove
+  `CREATE OR REPLACE`d, which needs no lock on the user's table. **Since 0.12.0 a restart skips a
+  table whose capture is wholly in place** (`capturesInPlace`, one catalog query for every table:
+  registry key columns, delta/track tables + autovacuum reloptions, function body/language/
+  security/search_path, trigger state, origin register tables) — no per-table round trips at all
+  (820 tables over a slow link took minutes); any read error → install everything as before; (2) every install/remove
   transaction runs with a **short lock wait** (`lock_timeout` 2s; `statement_timeout` before 9.3),
   then backs off and retries, and after a bounded number of attempts **fails loud** naming the table
   instead of ever parking a lock request in front of the application. **MySQL** has the same hazard
@@ -1097,6 +1101,42 @@ nothing waiting", and telling that from "replicare is stuck" took an hour of han
   apart. All under `inBoundedRead`. Rows written but nothing captured is only a WARN ("run again"):
   write statistics lag (a session reports them every few seconds; before PG15 only on its next statement). Lock holder read from `pg_locks` without taking the lock
   (`Store.LockHolder`). Exit 1 on a PROBLEM.
+- **Operator commands for the run-up, the cutover and asking for help (decision, 0.12.0, from
+  production):** all read-only, all on connections named for the command.
+  - **`replicare plan`** (`internal/plan`: Collect → Render): per sync (paused too) and target, the
+    tables, every pre-flight finding (blocks first), capture (`engine.CapturePlanner`, PG: the
+    `replicare` schema or CREATE right, per-table USAGE/SELECT/TRIGGER, a pre-created empty schema
+    has no registry yet), the copy left (`RowEstimator`/`TableSizeEstimator`, storage order), the
+    target's plain indexes dropped and rebuilt (`DeferrableIndexes`), the target's own triggers via
+    the pure `pipeline.PlanTriggers` that `guardTargetTriggers` also uses (with restore statements
+    and commands), and connections opened vs the server's. Exit 1 when blocked.
+  - **`replicare cutover check`** (`internal/cutover`: Collect → pure Judge → Render; reuses
+    `doctor.Collect` with `Options.Role`): per target, WAIT / TODO / NOTE / OK items, each step with
+    its command; exit 0 when nothing is WAIT. Counters via the reseed dry run, which now reports
+    `SequenceColumnReseed.Next` (PG `last_value`/`is_called`, MySQL `SHOW CREATE TABLE`, 0 = unknown)
+    and reads MAX under `inBoundedRead`; the way back = a sync in the config from the target's
+    `ConnIdentity` to the source's, its capture via `CapturePlan`.
+  - **`replicare support-bundle`** (`internal/bundle`): a .tar.gz (README, version, config with
+    secrets replaced, per sync doctor text+JSON, status JSON, events over `--since`, state JSON) —
+    **never a secret or a value from the user's tables**: `RedactConfig` replaces every key naming a
+    password/secret/token/key/credential/auth/headers (keeps `${VAR}` names) and URL passwords;
+    `ScrubValues` removes "for example keys …", PG `Key (…)=(…)` and MySQL `Duplicate entry '…'`;
+    doctor's session statements → `<redacted>`; copy progress without watermark keys. `--out -`
+    writes to stdout (kubectl exec); otherwise temp file + rename, mode 0600.
+- **Tables created after a sync started are warned about (decision, 0.12.0, from production).** A
+  sync replicates what its selection matched at start; a new table was silently missing until a
+  restart. `Syncer.startNewTableWatch` (own source connection via `OpenSource`, optional
+  `engine.TableLister`: PG + MySQL, the selection applied exactly as introspection does, under the
+  server's read limit) diffs against `Syncer.Selected` 1 min after streaming starts, then every
+  5 min: WARN `sync.new_tables` (names; also tables gone) when the list changes and hourly while it
+  lasts, `replicare_tables_not_replicated{sync,target}`, dashboard panel. It warns only; picking a
+  table up still takes a restart (copy, then stream).
+- **The copy pool is open only while there is something to copy (decision, 0.12.0).** Each sync
+  kept `pool` pairs (4+4 by default, per target) open for its whole life, idle once streaming.
+  `Syncer.OpenWorkers` opens them lazily (`ensureWorkers`: before a component's copy, a reseed, or
+  at Stream start when `ApplyConcurrency > 1`), replica mode re-applied; `idleWorkers` closes them
+  after bring-up and after each pass when `ApplyConcurrency <= 1`; `DropWorkers` on stop.
+  `copy.connections` events.
 - **Throughput gauge fixed:** a pass that copies nothing sets it to 0 (it kept the last busy rate,
   and "Inflow vs drain" showed a flow that had stopped); that panel now uses
   `replicare_changes_copied_total`.
@@ -1230,6 +1270,9 @@ internal/observability/ # slog, Prometheus, OTel, status HTTP API
   live/                 # operator LIVE CLI surface: `status --live` + `verify` (engine.Verifier + DeltaBacklog); read-only, no-Grafana path
   doctor/               # `replicare doctor`: collect facts → judge (pure) → render
 internal/activity/      # source activity: usual changes/hour, longest quiet spell, quiet verdict
+internal/plan/          # `replicare plan`: what starting a sync would do and what would stop it
+internal/cutover/       # `replicare cutover check`: collect → judge (pure) → render
+internal/bundle/        # `replicare support-bundle`: redaction + the .tar.gz
 internal/copy/          # chunked bulk copy: keyset/ctid chunking, text COPY pipe, delete-range resume
 internal/delta/         # per-table delta+track lifecycle: consume, delete-by-id, batched purge, retention/reseed, autovacuum tuning
 internal/apply/         # idempotent batched apply; FK dependency-ordered + retry fallback; text-faithful (staging+upsert)
@@ -1300,6 +1343,10 @@ invasive.
 | Connection names | Every connection is named `replicare/<role>/<sync>/<target>` (PG `application_name` set after connect, failure ignored; MySQL `program_name` attribute); state store `replicare/state`, locks `replicare/lock/<sync>`. See §10. |
 | Quiet source | Per-target activity history (state store v10, 5-min slots, 7 days); while caught up, WARN `source.quiet` when no change for > max(`quiet_warning.minimum` 30m, 2× the week's longest quiet spell), after a day of history; PG/MySQL syncs, on by default. "Last change copied" in status/metrics/dashboard. See §10. |
 | `replicare doctor` | Read-only one-command diagnosis with a verdict per sync (daemon, capture, queues, last change, live write sample, sessions/locks/connections/slots, recent warnings); optional `engine.Doctor`, PG for now. See §10. |
+| Capture on restart | **One catalog query decides which tables' capture is already in place**; only the others are installed (0.12.0, PG). |
+| Copy pool | **Opened only while copying** (and for `apply_concurrency > 1`), closed once streaming (0.12.0). |
+| New tables | **Warned about, not picked up live**: `sync.new_tables` every 5 min + `replicare_tables_not_replicated`; a restart copies them (0.12.0, PG + MySQL). |
+| `plan` / `cutover check` / `support-bundle` | Read-only operator commands: what a start would do and what blocks it; whether a target is ready to take over and each step's command; one shareable file with **no secrets and no table values** (0.12.0). See §10. |
 | Operator CLI live surface | **`status` live-by-default** (state store + live source/target counts + per-target delta backlog; `--no-live`, `--watch`) and **`verify`** (read-only source↔target convergence check, exit≠0 on drift; **chunked + key-level re-check on Postgres and MySQL** via optional `engine.ChunkVerifier`, `--sample`/`--table` for big DBs, whole-table elsewhere), both engine-neutral via optional **`engine.Verifier`** (PG/MySQL content hash; Redis **content hash by default** — key+type+canonical logical value, catches value drift; version-gap-safe via logical reads, not DUMP bytes; TTL excluded; pipelined). The no-Grafana path when replicare runs in the source cluster. Runtime image **`wolfi-base`** (not `scratch`) so `kubectl exec … -- replicare status <config>` needs no shell yet one exists. |
 | Config/deploy | **YAML (+ env overrides)**, single static binary + systemd; Helm later. Secrets inline+env; TLS per connection. Include/exclude + schema globs for selection. |
 | Docs site | **mdBook from `docs/`**, GitHub Pages via `.github/workflows/docs.yml`, at replicare.rudimk.com. **Never publish, mention or link CLAUDE.md or `.sisyphus/`; internal design notes live in `.sisyphus/`, never `docs/` (user pages only, no milestone vocabulary)**; outside-`docs/` files via `{{#include}}` with absolute links; `internal/docscheck` enforces links, anchors and the ban (§11). |

@@ -269,6 +269,15 @@ func (t *Telemetry) SetSourceQuiet(sync string, target engine.TargetID, judged, 
 	l.WithLabelValues(sync, string(target)).Set(longest.Seconds())
 }
 
+// SetTablesNotReplicated publishes how many tables the selection matches that the sync
+// does not replicate because they were created after it started.
+func (t *Telemetry) SetTablesNotReplicated(sync string, target engine.TargetID, n int) {
+	if t == nil || t.reg == nil {
+		return
+	}
+	t.reg.Gauge(observability.MetricTablesNotReplicated).WithLabelValues(sync, string(target)).Set(float64(n))
+}
+
 // SetSyncStartFailed marks a sync target's start-up as failed and waiting to be retried
 // (true), or running (false).
 func (t *Telemetry) SetSyncStartFailed(sync, target string, failed bool) {

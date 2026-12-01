@@ -71,9 +71,17 @@ func TestReseedSequencesIntegration(t *testing.T) {
 	if after := seqLast(); after != before {
 		t.Fatalf("dry-run changed the sequence (%d -> %d)", before, after)
 	}
+	if dr.Columns[0].Next != 1 {
+		t.Fatalf("dry-run next = %d, want 1 (the counter was never used, so it is behind max 100)", dr.Columns[0].Next)
+	}
 
 	// Real reseed, then a DB-generated insert must land at 101 (no collision with id=100).
 	rr, err := tgt.ReseedSequences(ctx, identRef, false)
+	if err == nil {
+		if again, err2 := tgt.ReseedSequences(ctx, identRef, true); err2 != nil || len(again.Columns) != 1 || again.Columns[0].Next != 101 {
+			t.Fatalf("dry-run after the reseed = %+v, %v; want next 101", again.Columns, err2)
+		}
+	}
 	if err != nil {
 		t.Fatalf("reseed: %v", err)
 	}

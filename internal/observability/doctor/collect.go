@@ -28,6 +28,16 @@ type Options struct {
 	Timeout time.Duration
 	// Progress, when set, is told what is happening ("sync x: watching writes for 20s").
 	Progress func(string)
+	// Role names the connections (engine.ConnName); "doctor" when empty. Other commands
+	// that collect the same facts (cutover check) pass their own.
+	Role string
+}
+
+func (o Options) role() string {
+	if o.Role == "" {
+		return "doctor"
+	}
+	return o.Role
 }
 
 // DefaultWatch is how long the source's writes are watched by default: long enough for
@@ -118,7 +128,7 @@ func Collect(ctx context.Context, cfg *config.Config, store Store, name string, 
 	}
 
 	say("connecting to the source")
-	src, err := eng.NewSource(engine.Named(srcEp.Conn.ConnConfig(), engine.ConnName("doctor", name, "")))
+	src, err := eng.NewSource(engine.Named(srcEp.Conn.ConnConfig(), engine.ConnName(opts.role(), name, "")))
 	if err == nil {
 		cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 		err = src.Connect(cctx)
@@ -191,7 +201,7 @@ func checkTarget(ctx context.Context, cfg *config.Config, sync, name string, opt
 		tf.Error = err.Error()
 		return tf
 	}
-	sink, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName("doctor", sync, name)))
+	sink, err := eng.NewSink(engine.Named(ep.Conn.ConnConfig(), engine.ConnName(opts.role(), sync, name)))
 	if err == nil {
 		cctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 		err = sink.Connect(cctx)
