@@ -174,7 +174,8 @@ source role is read-only(`+scan +dump +pttl +exists +type +memory|usage`), and t
 needs `+restore +del +scan +exists +module|list`. The [Redis engine page](redis.md) has more.
 
 > ⚠️ `RESTORE` is the one foot-gun here. It's `@dangerous`, so it has to be granted explicitly
-> with `+restore`.
+> with `+restore`. Where it can't be, `replicare` writes with ordinary commands instead(see
+> [Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)).
 
 ### 3. Write a config
 

@@ -185,18 +185,33 @@ wrinkles.
 `RESTORE` rejects a payload whose RDB version is higher than the target's maximum, so
 `replicare` blocks a newer source / older target pair up front, with an error that mentions the
 version gap. Upgrade the target to at least the source's version, or replicate in the other
-direction.
+direction. This doesn't apply to a target that refuses `RESTORE`(see
+[Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)).
 
 ### `validate` blocks because a source module is missing on the target
 
 Module-defined types(RedisJSON, RedisBloom, …) produce opaque `DUMP` payloads that only the
 identical module can `RESTORE`. Load the module on the target, or exclude those keys.
 
-### Every apply fails loudly with a `RESTORE` permission error
+### `replicare` says the target is written with ordinary commands instead of `RESTORE`
 
-`RESTORE` is an `@dangerous` ACL command, and it *isn't* in the usual read-write presets. Grant
-it explicitly with `+restore` on the target role(see
-[`../deploy/acl-target-redis.txt`](https://github.com/rudimk/replicare/blob/main/deploy/acl-target-redis.txt)).
+The target refuses `RESTORE`, so each key is rebuilt with ordinary write commands instead; the
+`target.write_route` log event quotes the target's own words. This is fine to run with, at the
+cost of more commands on the target. `RESTORE` is an `@dangerous` ACL command and *isn't* in the
+usual read-write presets, so if it was simply missed, grant it with `+restore` on the target
+role(see
+[`../deploy/acl-target-redis.txt`](https://github.com/rudimk/replicare/blob/main/deploy/acl-target-redis.txt))
+and restart `replicare`, since it doesn't switch back on its own.
+
+If the sync is *blocked* because the target refuses other commands as well, grant the ones listed
+in the "WITHOUT RESTORE" section of the same file. An active-active node always needs `+restore`.
+
+### A Redis sync stops, naming keys that can't be written without `RESTORE`
+
+The key holds something this target has no ordinary command for, such as a module's own type or a
+hash whose fields have their own expiry on Redis older than 7.4. The error names each key and says
+what's missing. Allow `RESTORE`, upgrade the target, or leave the keys out with `exclude`; there's a
+full list in [What it can't write](redis.md#what-it-cant-write).
 
 ### A copy refuses on a big key
 

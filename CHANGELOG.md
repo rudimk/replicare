@@ -4,6 +4,30 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- **New: Redis targets that refuse `RESTORE`.** A one-way Redis sync no longer depends on the target
+  allowing `RESTORE`, which some managed services block. When the target refuses it(an ACL, or a
+  renamed / disabled command), `replicare` rebuilds each key with ordinary write commands instead,
+  with every value inside it copied byte for byte. There's nothing to configure, and nothing changes
+  where `RESTORE` is allowed.
+  - Strings, lists, sets, sorted sets, hashes(field expiry included) and streams(IDs, counters,
+    consumer groups and pending entries included), with their expiry. Each key is replaced in one
+    transaction, in standalone and Cluster mode, with no temporary keys.
+  - What the target can't take is refused by name, never skipped: values of a module's own type, and
+    on older targets a few kinds of hash and stream. How long a stream's consumers have been idle
+    can't be set by any command, and is logged.
+  - The version gate that blocks a newer source going to an older target doesn't apply to such a
+    target, and a module loaded only on the source is a warning there instead of a block.
+  - The route in use, and why, shows in `validate`, `plan`, `status`, the `target.write_route` log
+    event, the `replicare_target_write_route_info` metric and a new dashboard panel.
+  - The target's user needs other permissions in place of `+restore`; see "WITHOUT RESTORE" in
+    `deploy/acl-target-redis.txt`. Active-active replication still needs `RESTORE`, and says so at
+    start-up.
+- **Fixed: Redis Cluster on Valkey 9**, and on servers older than 7.0, where finding the cluster's
+  masters failed because of how(or whether) they answer `CLUSTER SHARDS`. `CLUSTER SLOTS` is used
+  there instead.
+
 ## [0.12.0]
 
 - **New: `replicare plan`.** Before a sync is switched on, it says what starting it would do and

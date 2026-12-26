@@ -92,7 +92,9 @@ The relational engines move values as text `COPY`, for both the initial copy *an
 They pin formatting-only session settings(for example `extra_float_digits=3`), so that text
 round-trips losslessly across version gaps. Redis, on the other hand, moves values with `DUMP`
 and then `RESTORE`; these are RDB-serialised bytes, which are *value*-faithful(the target
-re-encodes them) and never reconstructed.
+re-encodes them). On a target that refuses `RESTORE`, a key's structure is rebuilt with ordinary
+write commands instead, with every value inside it copied byte for byte(see
+[Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)).
 
 A pre-flight check classifies every source / target type pair up front. It blocks on an
 incompatible or missing type, warns on a risky / lossy one, and is fine with an identical or
