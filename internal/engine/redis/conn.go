@@ -2,7 +2,9 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,7 +137,9 @@ func (c *conn) masters(ctx context.Context) ([]string, error) {
 	}
 	shards, err := c.cluster.ClusterShards(ctx).Result()
 	if err != nil {
-		return nil, fmt.Errorf("redis: discover cluster masters: %w", err)
+		// Servers before 7.0 do not have CLUSTER SHARDS, and Valkey 9 answers it with a
+		// field the client library does not accept. CLUSTER SLOTS says the same.
+		return c.mastersFromSlots(ctx, err)
 	}
 	var addrs []string
 	for _, sh := range shards {
@@ -148,6 +152,28 @@ func (c *conn) masters(ctx context.Context) ([]string, error) {
 				addrs = append(addrs, fmt.Sprintf("%s:%d", host, n.Port))
 			}
 		}
+	}
+	return addrs, nil
+}
+
+// mastersFromSlots lists the masters from CLUSTER SLOTS, where each slot range names its
+// master first. shardsErr is why CLUSTER SHARDS did not do.
+func (c *conn) mastersFromSlots(ctx context.Context, shardsErr error) ([]string, error) {
+	ranges, err := c.cluster.ClusterSlots(ctx).Result()
+	if err != nil {
+		return nil, fmt.Errorf("redis: discover cluster masters: %w", errors.Join(shardsErr, err))
+	}
+	var addrs []string
+	for _, r := range ranges {
+		if len(r.Nodes) == 0 || strings.HasPrefix(r.Nodes[0].Addr, ":") {
+			return nil, fmt.Errorf("redis: discover cluster masters: slots %d-%d name no master address (%w)", r.Start, r.End, shardsErr)
+		}
+		if !slices.Contains(addrs, r.Nodes[0].Addr) {
+			addrs = append(addrs, r.Nodes[0].Addr)
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("redis: discover cluster masters: the cluster has no slots assigned (%w)", shardsErr)
 	}
 	return addrs, nil
 }
