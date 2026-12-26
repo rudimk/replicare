@@ -947,6 +947,7 @@ table exactly.
 | `replicare_check_ranges_narrowed_total` | counter | `sync`, `target`, `table` | Key ranges the check tried again at half the size because a read ran past the time limit(very large rows). |
 | `replicare_copy_skipped_tables` | gauge | `sync`, `target`, `check` | Tables marked copied without being copied(`skip_initial_copy`), by where their check against the source stands: `pending`, `ok`, `drift`, or `off` when the check is turned off. Unset when no table skipped its copy. |
 | `replicare_sync_tables` | gauge | `sync`, `target` | How many tables the sync replicates: those its selection matches that have a primary key or unique key. `0` means it replicates nothing, which is also logged at ERROR with the reason. |
+| `replicare_target_write_route_info` | gauge | `sync`, `target`, `route` | How a Redis target is written to: 1 on the route in use, `restore`, or `commands` when the target [refuses `RESTORE`](redis.md#targets-that-refuse-restore). Unset for Postgres and MySQL, and for an active-active mesh. |
 | `replicare_sync_start_failed` | gauge | `sync`, `target` | `1` while the sync isn't running because its last attempt failed, while starting up or while streaming, and is waiting to be tried again; `0` as soon as the next attempt starts, including while that attempt is still on its initial copy. |
 | `replicare_sync_start_failures_total` | counter | `sync`, `target` | Failed attempts to run the sync, each logged as `sync.start_failed` and retried. |
 | `replicare_reseed_total` | counter | `sync`, `target` | Forced reseeds triggered by the retention cap. |
@@ -1004,6 +1005,8 @@ field to grep / alert on:
 | `sync.starting` | INFO | a start-up stage of a sync: connecting, opening the copy connections, reading the source's and the target's tables(with how many and how long it took), running pre-flight |
 | `preflight.finding` | INFO, WARN or ERROR | one finding of the start-up compatibility check, at its own level |
 | `sync.tables_selected` | INFO, WARN or ERROR | how many tables the sync replicates; WARN naming the tables skipped for having no primary key or unique key; ERROR when it replicates nothing, saying whether the selection matched no table or none had a key |
+| `target.write_route` | INFO, or WARN without `RESTORE` | how a Redis target is written to and why, with the kinds of key it can't take; logged at start-up, and again if it changes while running |
+| `redis.consumer_times` | WARN | a stream was written without `RESTORE`, so how long its consumers have been idle starts again on the target; once per stream |
 | `sync.new_tables` | WARN | the selection matches tables created on the source after the sync started, named; they're replicated once the daemon restarts(copied, then streamed). Also names tables the sync started with that no longer exist. Checked a minute after streaming starts and every 5 minutes after, logged when the list changes and once an hour while it lasts |
 | `copy.connections` | INFO | the copy connection pairs were opened for a copy, or closed once the sync streams(they stay open with `apply_concurrency` above 1, which applies over them) |
 | `sync.start_failed` | ERROR | the sync failed to start, or stopped while streaming, with the cause; it starts again after a wait that doubles from 30 seconds up to 10 minutes, and the other syncs keep running |
@@ -1442,8 +1445,9 @@ the target role needs `+ping +info +restore +del +scan +exists +module|list`. Bo
 `+cluster|shards +cluster|slots`, with the same user granted on every master. See
 [the Redis engine page](redis.md).
 
-> ⚠️ Watch out for `RESTORE`. It's `@dangerous`, and has to be granted explicitly with `+restore`,
-> or every apply fails loudly.
+> ⚠️ Watch out for `RESTORE`. It's `@dangerous`, and has to be granted explicitly with `+restore`.
+> Without it, `replicare` writes each key with ordinary commands instead, which need grants of their
+> own(see [Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)).
 
 Taking the target's plain indexes down for the initial copy, and building them again, needs
 ownership of each target table(or membership of the role that owns it). Without it the copy still

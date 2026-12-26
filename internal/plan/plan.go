@@ -57,6 +57,8 @@ type TargetPlan struct {
 	Error string `json:"error,omitempty"`
 	// Findings are pre-flight's, blocking ones first.
 	Findings []engine.Finding `json:"findings,omitempty"`
+	// WriteRoute is how the target is written to, where the engine has more than one way.
+	WriteRoute *engine.WriteRoute `json:"write_route,omitempty"`
 	// Groups is how many groups of linked tables the tables form.
 	Groups   int                   `json:"groups"`
 	Copy     CopyPlan              `json:"copy"`

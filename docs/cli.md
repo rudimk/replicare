@@ -33,7 +33,8 @@ This loads the config and runs pre-flight for every(sync, target) pair. It conne
 introspects both sides, and classifies every column pair: identical / widening is ok,
 risky / lossy is a warning, and an incompatible or missing type is a BLOCK. It also reports FK
 components, a giant-component warning, dangling FK edges, and tables skipped for having no
-key. It makes *no* changes, and every BLOCK finding needs fixing before running.
+key, and for a Redis target whether it's written with `RESTORE` or with ordinary commands. It makes
+*no* changes, and every BLOCK finding needs fixing before running.
 
 The exit codes are meaningful for scripting. `0` means clean(ok / warn only), `1` means at
 least one BLOCK finding, which is a clean "incompatible" verdict and *not* a crash, and `2`
@@ -131,6 +132,11 @@ an operator would otherwise get from Grafana:
   state. `N (age)` means that many deltas are waiting. `-` means *unknown*, not zero - the
   signal couldn't be read(a table that isn't captured, Redis's capture-less engine, or a
   transient error), and a `live: partial (…)` note says why.
+
+For a Redis target it also adds a line saying whether the target is written with `RESTORE` or with
+ordinary commands, why, and which kinds of key it can't take(see
+[Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)). In `--json` that's
+`write_routes`.
 
 Live collection is best-effort and read-only, and installs nothing. If the source or a target
 is unreachable, the row still renders from the state store, and a `live: partial (…)` note
@@ -363,6 +369,9 @@ What it reports:
 - **Capture**: how many tables already have it, how many would get it, and anything that would
   stop the install: the `replicare` schema missing with no right to create it, or a table without
   `USAGE` on its schema, `SELECT` or `TRIGGER`.
+- **Writing**(Redis only): whether the target is written with `RESTORE` or with ordinary commands,
+  why, and which kinds of key it can't take(see
+  [Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)).
 - **The copy left to do**: tables, rows and size from the source's own statistics(nothing is
   counted), tables already copied, and the large tables read in storage order(see
   [reading in storage order](operations.md#reading-in-storage-order)).

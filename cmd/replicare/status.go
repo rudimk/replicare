@@ -327,6 +327,12 @@ func renderReports(w io.Writer, reports []status.Report, live bool, now time.Tim
 		if rep.LiveError != "" {
 			fmt.Fprintf(w, "  live: partial (%s)\n", rep.LiveError)
 		}
+		for _, r := range rep.WriteRoutes {
+			fmt.Fprintf(w, "  %s is %s\n", r.Target, r.WriteRoute)
+			for _, l := range r.Limits {
+				fmt.Fprintf(w, "    not possible there, and stops the sync by name: %s\n", l)
+			}
+		}
 		for _, ix := range rep.Indexes {
 			fmt.Fprintf(w, "  %s\n", indexLine(ix))
 		}

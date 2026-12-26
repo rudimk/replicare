@@ -989,7 +989,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 5,
+        "w": 4,
         "x": 0,
         "y": 26
       },
@@ -1055,8 +1055,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 7,
-        "x": 5,
+        "w": 5,
+        "x": 4,
         "y": 26
       },
       "id": 49,
@@ -1121,8 +1121,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 12,
+        "w": 5,
+        "x": 9,
         "y": 26
       },
       "id": 50,
@@ -1195,8 +1195,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 18,
+        "w": 5,
+        "x": 14,
         "y": 26
       },
       "id": 51,
@@ -1293,6 +1293,87 @@
           "range": true,
           "instant": false,
           "refId": "C"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Redis target written with",
+      "description": "How each Redis target is written to. RESTORE is the default. Ordinary commands (amber) means the target refuses RESTORE, so each key is rebuilt with commands such as HSET and XADD instead; the target.write_route log event says why, and which kinds of key that target cannot take. Empty when no sync writes to Redis.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 5,
+        "x": 19,
+        "y": 26
+      },
+      "id": 65,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "RESTORE",
+                  "index": 0
+                },
+                "1": {
+                  "text": "ordinary commands",
+                  "index": 1
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "max by (sync, target) (replicare_target_write_route_info{sync=~\"$sync\", target=~\"$target\", route=\"commands\"})",
+          "legendFormat": "{{sync}} → {{target}}",
+          "range": true,
+          "instant": false,
+          "refId": "A"
         }
       ]
     },

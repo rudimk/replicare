@@ -81,3 +81,45 @@ func TestUnitRef(t *testing.T) {
 		t.Error("pseudo-table must have a usable key")
 	}
 }
+
+// TestPreflightWriteRoute: the route is always reported, and without RESTORE the version
+// gate gives way as does the module one; refused write commands do not.
+func TestPreflightWriteRoute(t *testing.T) {
+	target := func(r engine.WriteRoute) *engine.Schema {
+		s := schemaWith()
+		s.Capabilities.WriteRoute = &r
+		return s
+	}
+	restore := engine.WriteRoute{Name: engine.RouteRestore, Reason: "allowed"}
+	commands := engine.WriteRoute{Name: engine.RouteCommands, Reason: "refused", Limits: []string{"streams"}}
+	severity := func(r *engine.PreflightReport, category string) engine.Severity {
+		worst := engine.Severity(-1)
+		for _, f := range r.Findings {
+			if f.Category == category && f.Severity > worst {
+				worst = f.Severity
+			}
+		}
+		return worst
+	}
+
+	newer := buildPreflight("s", 80000, 70200, schemaWith(), target(restore))
+	if !newer.Blocked() || severity(newer, "write-route") != engine.SevInfo {
+		t.Errorf("newer to older with RESTORE: %+v", newer.Findings)
+	}
+	newer = buildPreflight("s", 80000, 70200, schemaWith(), target(commands))
+	if newer.Blocked() || severity(newer, "rdb-version") != engine.SevInfo || severity(newer, "write-route") != engine.SevWarn {
+		t.Errorf("newer to older without RESTORE: %+v", newer.Findings)
+	}
+	// Loading the module on the target would not help without RESTORE: a warning, and a
+	// key holding a module's value is refused by name when it is met.
+	if r := buildPreflight("s", 70200, 70200, schemaWith("bf"), target(commands)); r.Blocked() || severity(r, "source-modules") != engine.SevWarn {
+		t.Errorf("source modules without RESTORE: %+v", r.Findings)
+	}
+	if r := buildPreflight("s", 70200, 70200, schemaWith("bf"), target(restore)); !r.Blocked() {
+		t.Error("a module missing on the target must block with RESTORE")
+	}
+	commands.Blocked = "the target also refuses SADD"
+	if r := buildPreflight("s", 70200, 70200, schemaWith(), target(commands)); !r.Blocked() {
+		t.Error("a target that refuses the write commands too must block")
+	}
+}

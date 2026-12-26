@@ -92,9 +92,10 @@ progress" goes round once per stage.
 
 ### Syncs, triggers & checks
 
-This row shows whether each sync is running and replicating something, and the two things
-`replicare` does for a target on its own: keeping the target's own triggers from firing on its
-writes, and checking and repairing tables that may differ from the source:
+This row shows whether each sync is running and replicating something, the two things
+`replicare` does for a target on its own(keeping the target's own triggers from firing on its
+writes, and checking and repairing tables that may differ from the source), and how a Redis target
+is written to:
 
 | Panel | Query | Reading |
 |---|---|---|
@@ -102,6 +103,7 @@ writes, and checking and repairing tables that may differ from the source:
 | Tables replicated | `replicare_sync_tables`, `by (sync, target)` | How many tables each sync replicates: the ones its selection matches that have a primary key or unique key. Red at 0, which means the sync replicates nothing; the `sync.tables_selected` log event says why |
 | Target triggers held back | `replicare_target_triggers`, by `how` | Skipped: the target's ordinary triggers, skipped for `replicare`'s writes by replica mode, with nothing changed on the target. Switched off: triggers `replicare` switched off while the sync runs, which must be back on before the application writes to the target(see [the target's own triggers](operations.md#the-targets-own-triggers)) |
 | Tables to check | `replicare_tables_to_check`, by `state` | Tables waiting to be compared with the source once the sync has caught up, and those being repaired. "Couldn't repair" turns red when a difference stopped shrinking; the `check.drift` log event says which table(see [tables copied while the triggers fired](operations.md#tables-copied-while-the-triggers-fired)) |
+| Redis target written with | `replicare_target_write_route_info`, `by (sync, target)` | `RESTORE`, or ordinary commands(amber) when the target refuses `RESTORE`. Empty when no sync writes to Redis(see [targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)) |
 
 ### Source activity
 

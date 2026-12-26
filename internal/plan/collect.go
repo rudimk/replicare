@@ -183,12 +183,16 @@ func targetPlan(ctx context.Context, cfg *config.Config, sync *config.Sync, tgtN
 		tr.Error = "cannot read the target's version: " + err.Error()
 		return tr
 	}
+	tr.WriteRoute = tgtSchema.Capabilities.WriteRoute
 	report := eng.Preflight(sync.Name, srcVer, tgtVer, srcSchema, tgtSchema)
 	tr.replicable = len(report.Replicable)
 	for _, s := range report.Skipped {
 		tr.keyless = append(tr.keyless, fmt.Sprintf("%s (%s)", s.Table, s.Reason))
 	}
 	for _, f := range report.Findings {
+		if f.Category == engine.FindingWriteRoute && f.Severity != engine.SevBlock {
+			continue // WriteRoute says it
+		}
 		if f.Severity >= engine.SevWarn {
 			tr.Findings = append(tr.Findings, f)
 		}

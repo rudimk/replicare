@@ -202,6 +202,8 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 				if err := enableOriginMarking(sk, tgtNodeID); err != nil {
 					return failed(err)
 				}
+			} else if err := d.useWriteRoute(ctx, name, targetName, src, sk, false); err != nil {
+				return failed(err)
 			}
 			// Engines that filter copy reads by the selection (Redis: a key-glob SCAN)
 			// need each copy source to hold the sync's selection before the copy layer
@@ -256,6 +258,11 @@ func (d *Daemon) buildSyncerCore(ctx context.Context, name string, srcEp, tgtEp 
 		}
 	}
 	d.logPreflight(ctx, name, targetName, len(srcSchema.Tables), sel, report)
+	if !clusterMode {
+		if err := d.useWriteRoute(ctx, name, targetName, source, sink, true); err != nil {
+			return fail(err)
+		}
+	}
 	if report.Blocked() {
 		return fail(fmt.Errorf("pre-flight blocked (%d blocking findings); fix them and it starts on its next attempt:%s",
 			blockingCount(report), blockedDetail(report)))

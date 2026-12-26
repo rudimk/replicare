@@ -222,7 +222,7 @@ func (s *Source) RereadCurrent(ctx context.Context, ref engine.TableRef, keys []
 	}
 	sw := newSyncWriter(w)
 	// sel=nil: the keys are already selected; do not re-filter.
-	return frameKeys(ctx, s.db.uc, sw, tun, nil, strs, nowMillis)
+	return s.frameKeys(ctx, s.db.uc, sw, tun, nil, strs, nowMillis)
 }
 
 // ConfirmConsumed is largely vestigial for Redis (redis-plan §0.4): there is no

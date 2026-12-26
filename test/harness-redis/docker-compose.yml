@@ -5,12 +5,16 @@
 # the RDB-version directional gate (redis-plan §0.2: older/equal source ->
 # newer/equal target works; newer -> older fails loud).
 #
+# Beside those two, servers for writing to a target that refuses RESTORE: a Valkey and a
+# newer Redis (each used as source and as target, with a user denied RESTORE), and an old
+# Redis that has no RESTORE command at all.
+#
 # Usage:
-#   task harness:redis:up      # start both, wait for healthy
+#   task harness:redis:up      # start them, wait for healthy
 #   task harness:redis:down    # stop and remove (data is ephemeral)
 #
 # Data is NOT persisted (--save "" --appendonly no) so each run starts clean.
-# Ports 6390/6391 avoid a local Redis (6379), the Postgres harness (5440/5441),
+# Ports 6390-6394 avoid a local Redis (6379), the Postgres harness (5440/5441),
 # and the MySQL harness (3340/3341), so harnesses can coexist (the tri-engine
 # test, RM9).
 
@@ -34,6 +38,39 @@ services:
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
       - "6391:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:9
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6392:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  newer-redis:
+    image: redis:8
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "6393:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  norestore-redis:
+    image: redis:5
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--rename-command", "RESTORE", ""]
+    ports:
+      - "6394:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s

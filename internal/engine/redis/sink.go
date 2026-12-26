@@ -32,12 +32,20 @@ type Sink struct {
 	// sink leaves both zero and behaves exactly as before.
 	cluster bool
 	nodeID  string
+
+	// route is how keys are written (route.go); nil until the target has been asked.
+	route         *sinkRoute
+	onRouteChange func(engine.WriteRoute)
+	// warnedConsumers are the streams already reported for losing their consumers'
+	// idle times, so a rolling pass does not repeat it.
+	warnedConsumers map[string]bool
 }
 
 var (
 	_ engine.Sink              = (*Sink)(nil)
 	_ engine.KeyLister         = (*Sink)(nil)
 	_ engine.OriginMarkingSink = (*Sink)(nil)
+	_ engine.WriteRouter       = (*Sink)(nil)
 )
 
 // Connect opens the (standalone, RM0) Redis client and pings it.
@@ -91,7 +99,16 @@ func (s *Sink) Introspect(ctx context.Context, sel engine.Selection) (*engine.Sc
 	if s.sel == nil {
 		s.sel = compileSelection(sel)
 	}
-	return introspect(ctx, s.db, s.cfg, sel)
+	schema, err := introspect(ctx, s.db, s.cfg, sel)
+	if err != nil {
+		return nil, err
+	}
+	route, err := s.WriteRoute(ctx)
+	if err != nil {
+		return nil, err
+	}
+	schema.Capabilities.WriteRoute = &route
+	return schema, nil
 }
 
 // ScanTargetKeys returns the next bounded batch of selected target keys for the
@@ -137,8 +154,8 @@ func (s *Sink) ScanTargetKeys(ctx context.Context, _ engine.TableRef, _ uint64, 
 	return keys, next, nil
 }
 
-// BulkLoad reads the DUMP framing and pipelines RESTORE ... REPLACE, value-faithful
-// (RM4). cols/mode are neutral-contract parameters Redis ignores: there are no
+// BulkLoad reads the DUMP framing and writes each key, with RESTORE ... REPLACE or, on
+// a target that refuses it, with ordinary commands (write.go). cols/mode are neutral-contract parameters Redis ignores: there are no
 // columns, and REPLACE is inherently idempotent so LoadDirect and LoadMerge behave
 // identically. In cluster mode the routing client dispatches each RESTORE to the
 // key's owning shard. Returns the number of keys restored.
@@ -146,7 +163,7 @@ func (s *Sink) BulkLoad(ctx context.Context, _ engine.TableRef, _ []string, r io
 	if s.db == nil {
 		return 0, errNotConnected
 	}
-	return restoreStream(ctx, s.db, r, nil)
+	return s.writeStream(ctx, r, nil)
 }
 
 // DeleteRange is a no-op for Redis: there is no ordered key space to range-delete,

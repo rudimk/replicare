@@ -33,6 +33,27 @@ to do. The fix is to upgrade the target to at least the source's version, or to 
 the other direction. This is the Redis analogue of the relational engines blocking on an
 incompatible type.
 
+A target that refuses `RESTORE` altogether is different. `replicare` rebuilds each key there with
+ordinary write commands(see [Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)),
+and since the target never reads the source's format, this gate doesn't apply; pre-flight mentions
+the version gap, and lets the sync start. That does *not* make `RESTORE` worth taking away to get
+around the gate for data that uses newer features; a key the older target can't hold is still
+refused by name.
+
+What such a target can take depends on its version:
+
+| Target | Can't take without `RESTORE` |
+|---|---|
+| Redis 7.4+, Valkey 9+ | Values of a module's own type |
+| Redis 7.0 / 7.2, Valkey 7.2 / 8 | As above, and hashes whose fields have their own expiry |
+| Redis 6.2 | As above, and streams with deleted or trimmed entries from a Redis 7.0+ source |
+| Redis 5.0 / 6.0 | As above, and streams with a consumer that has nothing pending |
+
+We've tested this route between every pair of Redis 5.0, 6.2, 7.0, 7.4 and 8, and Valkey 7.2, 8.1
+and 9, comparing each key's type, value and expiry with the source, and with what `RESTORE` gives where it
+accepts the payload. In CI it runs against
+Redis 5.0, 7.4 and 8 and Valkey 9 targets.
+
 ## Forks
 
 The server type is detected from `INFO server`:
@@ -53,4 +74,6 @@ Module-defined types(RedisJSON `ReJSON-RL`, RedisBloom, RedisTimeSeries, …) pr
 module-specific, opaque `DUMP` payloads, which only `RESTORE` on a target that loads the
 identical module. There's no faithful native way to rebuild an opaque module value, so the
 pre-flight check compares `MODULE LIST` on both ends, and blocks when a source module type is
-missing on the target.
+missing on the target. Without `RESTORE`, no module's value can be written whatever the target has
+loaded, so pre-flight only warns that the source has modules, and a key holding such a value stops
+the sync by name.

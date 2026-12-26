@@ -46,7 +46,7 @@ splits into three parts:
 ## Value-faithful transport with `DUMP` & `RESTORE`
 
 `replicare` moves each value as its RDB-serialised `DUMP` payload and applies it with
-`RESTORE … REPLACE`. It never interprets, coerces or reconstructs a value; it's the same
+`RESTORE … REPLACE`. It never interprets or coerces a value; it's the same
 faithful-transport promise as the relational text `COPY` path. All six native types(string,
 list, set, zset, hash, stream) plus TTLs move this way, and a stream's consumer groups and PEL
 are preserved in the payload.
@@ -56,11 +56,99 @@ its own optimal internal representation, so a target `DUMP` needn't byte-match t
 across versions. That's why fidelity is verified by a type-appropriate logical comparison, and
 not by `DUMP`-byte equality across a version gap.
 
-There's no reconstruction fallback. When a payload can't be `RESTORE`d(because of the version
-gate, a missing module, or its size), `replicare` stops loudly. It never falls back to
-rebuilding the value with `GET`/`HGETALL`/…, since that would be exactly the value transform we
-forbid(and it wouldn't be idempotent either). See
-[the two pre-flight gates](#the-two-pre-flight-blocks).
+When a payload can't be `RESTORE`d because of the version gate, a missing module or its size,
+`replicare` stops loudly. The one case where it goes about a write differently is a target that
+refuses the `RESTORE` command itself, which is what the next section is about.
+
+## Targets that refuse `RESTORE`
+
+Some managed Redis services block `RESTORE` for every user, or don't document whether they allow
+it, and some teams would rather not grant it. Until now that ruled such a target out completely.
+So when a target refuses `RESTORE`, a one-way sync now rebuilds each key there with ordinary
+write commands(`SET`, `RPUSH`, `SADD`, `HSET`, `ZADD`, `XADD` and so on). What we rebuild is only
+the structure of the key; every value inside it is copied byte for byte, and nothing is ever
+converted, trimmed or guessed.
+
+### How the route is chosen
+
+There's nothing to configure. At start-up, `replicare` sends the target a `RESTORE` with a payload
+that can't possibly be valid. A server that allows the command complains about the payload, and
+one that doesn't says so instead; either way nothing is written. Only a clear refusal of the
+command itself(an ACL's `NOPERM`, or a command that's been renamed, disabled or isn't known)
+changes the route. A network error, a target that's out of memory, a read-only replica or a
+`NOPERM` about a *key* never does; those are reported as what they are. In a cluster every master
+is asked, and one refusal is enough to switch the whole target.
+
+The other commands are asked about in the same way, inside a transaction that's then discarded.
+If the target also refuses something every key needs, such as `MULTI` or `DEL`, pre-flight blocks
+the sync and names it. If `RESTORE` is taken away while a sync is running, the sync notices on its
+next write, switches over and carries on. It doesn't switch back by itself if `RESTORE` is granted
+again; that takes a restart.
+
+`replicare validate`, `replicare plan` and `replicare status` all say which route is in use and why,
+as do the `target.write_route` log event, the `replicare_target_write_route_info` metric and the
+"Redis target written with" panel on the [Grafana dashboard](grafana-dashboard.md). In `plan` it
+looks like this:
+
+```text
+    Writing: the target is written with ordinary commands instead of RESTORE: the target refuses RESTORE (NOPERM User replicare has no permissions to run the 'restore' command)
+```
+
+### How a key is written
+
+Each key is replaced in a single transaction(`MULTI`, `DEL`, the write commands, the expiry,
+`EXEC`), so an application reading the target sees either the old value or the new one, and never
+a half-built key. Everything in it names the one key, so it works in Redis Cluster, and there are
+no temporary keys to leave behind. On the source, the value and its expiry are read in one
+transaction as well, where the source's ACL allows `MULTI` / `EXEC`; where it doesn't, they're read
+one after the other as before, and a write that lands in between is corrected on the next pass.
+
+The source still needs `DUMP`. `replicare` reads the same payload as always and takes it apart
+itself, which means one consistent read per key, whatever its type, and nothing new to grant.
+
+### What it can't write
+
+What isn't possible depends on the target's version, and we refuse rather than quietly leave
+something out. A key that can't be written in full is an error naming it, and the other keys in the
+same batch are still written. During the initial copy, that means the copy doesn't finish until the
+key is dealt with. While streaming, the other keys keep up to date, but the error(and a sync that
+reads as failing) comes back on every pass that meets the key, until it's gone, excluded, or can be
+written.
+
+| Kind of key | Needs on the target |
+|---|---|
+| A value of a module's own type(RedisJSON, RedisBloom, …) | Not possible without `RESTORE`, on any version |
+| A hash whose fields have their own expiry | `HPEXPIREAT`: Redis 7.4+ or Valkey 9+ |
+| A stream | Redis 5.0+ |
+| A stream that has had entries deleted or trimmed, from a Redis 7.0+ source | Redis 7.0+, the first that lets us set those counters |
+| A stream with a consumer that has nothing pending | `XGROUP CREATECONSUMER`: Redis 6.2+ |
+
+Pre-flight warns about each of these that applies to the target, before anything is copied.
+
+Everything else about a stream carries over: entry IDs, the last ID, the counters, empty streams,
+consumer groups, and pending entries with their owner, delivery time and delivery count. The one
+exception is how long each *consumer* has been idle / inactive, since no Redis command can set it.
+It starts again from the moment the key is written, and `replicare` logs a warning
+(`redis.consumer_times`) the first time it meets such a stream. A tool that removes consumers by
+idle time should bear that in mind.
+
+> ⚠️ In a cluster, a transaction can't follow a key whose slot is being moved between nodes at that
+> moment. `replicare` retries for about 3 seconds, and if the slot is still moving, reports the key and
+> writes it on a later pass. With `RESTORE`, moving slots needs no such wait.
+
+### What it costs
+
+`RESTORE` is one command per key, however big the key is. Rebuilding sends every element, in
+commands of up to 1000 elements or about 1 MiB each, so a large collection takes more CPU and more
+network traffic on the target. The target also holds a key's commands in memory until the
+transaction is complete, so for a moment a large key takes roughly twice its size, on top of
+the old value it replaces. `replicare` itself holds the key's payload and its elements in memory
+too. The limits in [Big keys](#big-keys) apply here exactly as they do with `RESTORE`, and we'd
+recommend setting them when the keys are large and the target is short of memory.
+
+[Active-active](#active-active-mesh) replication always needs `RESTORE`, since its version-checked
+writes happen in a script that calls it. A mesh member that refuses `RESTORE` is blocked at
+pre-flight, with an error saying so.
 
 ## Supported versions & forks
 
@@ -85,11 +173,17 @@ value-transport gates, and pre-flight(`validate` and daemon startup) blocks on b
    higher than the target's maximum. So an older or equal source going to a newer or equal
    target works, while a newer source going to an older target fails loudly. Pre-flight reads
    `INFO server` on both ends and blocks a newer-to-older pair up front, rather than failing
-   mid-copy. The fix is to raise the target to at least the source's version.
+   mid-copy. The fix is to raise the target to at least the source's version. This gate doesn't
+   apply to a target that's [written with ordinary commands](#targets-that-refuse-restore); it
+   never has to read the source's format, so a newer source going to an older target works there,
+   and only a key using something the older target doesn't have is refused.
 2. The module gate. A module-defined type(RedisJSON, RedisBloom, …) produces an opaque `DUMP`
    payload that only the identical module can `RESTORE`. Pre-flight compares `MODULE LIST` on
    both ends and blocks when a source module type is missing on the target, since there's no
-   faithful native reconstruction of it.
+   faithful native reconstruction of it. On a target that refuses `RESTORE`, loading the module
+   wouldn't help, so this becomes a warning that lists the source's modules, and a key that really
+   holds a module's value stops the sync by name. (Redis 8 comes with modules built in, whether
+   they're used or not.)
 
 Managed Redis services that disable `MODULE` are handled gracefully. ElastiCache returns
 `ERR unknown command 'MODULE'`, and an ACL may deny it with `NOPERM`; in both cases `replicare`
@@ -189,7 +283,8 @@ expiry) maps to no expiry, while `PTTL -2` and expired keys are handled by the d
 be unfaithful. Instead, above `big_key_warn_bytes`(measured with `MEMORY USAGE`), it still
 `DUMP`s the whole key and logs a loud big-key warning, accepting that the source blocks briefly
 while it does. Above `big_key_refuse_bytes`, it blocks loudly. This applies to both the initial
-copy and the re-reads during streaming.
+copy and the re-reads during streaming. Both limits are off unless they're set, and `MEMORY USAGE`
+is only called when at least one of them is.
 
 ## Keyspace notifications: optional accelerator
 
@@ -238,8 +333,13 @@ Ready-to-edit presets ship in the repo:
   `+restore +del +scan +exists +module|list`(plus `+ping +info`).
 
 > ⚠️ `RESTORE` is an `@dangerous` command, so it's left out of the usual read-write presets and
-> has to be granted explicitly(`+restore`). Without it, every apply fails loudly. Granting it
-> lets the role overwrite *any* key within the ACL's key pattern, so scope `~…` tightly.
+> has to be granted explicitly(`+restore`). Granting it lets the role overwrite *any* key within
+> the ACL's key pattern, so scope `~…` tightly.
+
+Where `RESTORE` can't be granted, leave it out and use the "WITHOUT RESTORE" section of the target
+preset instead, which lists the ordinary write commands needed in its place(see
+[Targets that refuse `RESTORE`](#targets-that-refuse-restore)). On the source, `+multi +exec` is an
+optional extra for such a sync.
 
 The optional notification accelerator also needs `+psubscribe`/`+subscribe` on the source(and
 `CONFIG SET`, where the server isn't already configured for it). In cluster mode, grant the same
@@ -283,7 +383,8 @@ To check a Redis sync before it starts, run:
 replicare validate config.yml
 ```
 
-This connects to both ends, runs the RDB-version and module gates, reports each replication
+This connects to both ends, runs the RDB-version and module gates, says whether the target is
+written with `RESTORE` or with ordinary commands, reports each replication
 unit as a single-member component, and validates each shard separately for a cluster, all
 before any sync starts.
 
@@ -334,10 +435,11 @@ At the moment, these are the limitations and non-goals for v1:
    its own job.
 2. Sentinel failover is wired up, but not hardened or tested.
 3. Dragonfly is blocked, since its RDB compatibility is unverified.
-4. Rebuilding values with commands, and moving big keys in increments, are both refused; either
-   would transform values, and transport is faithful only.
-5. There's no cross-key or group atomicity. Apply is per-key and idempotent, and *not* wrapped in
-   `MULTI`/`EXEC`, which is a deliberate departure from the per-component atomicity of the
+4. Moving big keys in increments is refused, since a reader could see a half-written key.
+   Rebuilding keys with commands happens only where the target refuses `RESTORE`, and never for
+   values of a module's own type.
+5. There's no cross-key or group atomicity. Apply is per-key and idempotent, and no transaction
+   ever covers more than one key, which is a deliberate departure from the per-component atomicity of the
    relational engines. This holds in a mesh too; each key's value and register pair is atomic,
    but there's no cross-key transaction.
 6. Cross-engine replication will never be supported, and point-in-time consistency is deferred,

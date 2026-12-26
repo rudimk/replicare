@@ -101,14 +101,14 @@ func (s *Source) CopyChunk(ctx context.Context, _ engine.Chunk, w io.Writer) err
 	}
 	sw := newSyncWriter(w)
 	return s.db.forEachShard(ctx, func(ctx context.Context, rc goredis.Cmdable) error {
-		return scanShard(ctx, rc, sw, tun, s.sel)
+		return s.scanShard(ctx, rc, sw, tun)
 	})
 }
 
 // scanShard SCANs one master and frames every selected key. When a TYPE filter is
 // configured it runs one server-side SCAN ... TYPE pass per type (6.0+); otherwise
 // one plain SCAN pass filtered client-side by the key-glob selection.
-func scanShard(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copyTuning, sel *selection) error {
+func (s *Source) scanShard(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copyTuning) error {
 	var nowMillis int64
 	if tun.absTTL {
 		now, err := rc.Time(ctx).Result()
@@ -136,7 +136,7 @@ func scanShard(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copy
 			if err != nil {
 				return fmt.Errorf("redis: SCAN: %w", err)
 			}
-			if err := frameKeys(ctx, rc, sw, tun, sel, keys, nowMillis); err != nil {
+			if err := s.frameKeys(ctx, rc, sw, tun, s.sel, keys, nowMillis); err != nil {
 				return err
 			}
 			if cursor == 0 {
@@ -149,7 +149,7 @@ func scanShard(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copy
 
 // frameKeys DUMP+PTTLs a batch of scanned keys in one pipeline and writes the
 // selected, still-present ones into the framing.
-func frameKeys(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copyTuning, sel *selection, keys []string, nowMillis int64) error {
+func (s *Source) frameKeys(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copyTuning, sel *selection, keys []string, nowMillis int64) error {
 	// Client-side selection: exclude-wins key-glob match (redis-plan §0.5).
 	sifted := keys[:0:0]
 	for _, k := range keys {
@@ -161,15 +161,56 @@ func frameKeys(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copy
 		return nil
 	}
 
-	pipe := rc.Pipeline()
-	dumps := make([]*goredis.StringCmd, len(sifted))
-	pttls := make([]*goredis.DurationCmd, len(sifted))
-	var mems []*goredis.IntCmd
 	measure := tun.bigKeyWarn > 0 || tun.bigKeyRefuse > 0
-	if measure {
-		mems = make([]*goredis.IntCmd, len(sifted))
+	read := readPipelined
+	if s.atomicReads.Load() {
+		read = s.readAtomically
+	}
+	reads, err := read(ctx, rc, sifted, measure)
+	if err != nil {
+		return err
 	}
 	for i, k := range sifted {
+		r := reads[i]
+		if r.gone {
+			continue // expired/deleted between SCAN and DUMP — skip (reconciled later)
+		}
+		if tun.bigKeyRefuse > 0 && r.memory >= tun.bigKeyRefuse {
+			return fmt.Errorf("redis: key %q is %d bytes, over the big_key_refuse_bytes cap (%d): refusing to copy (redis-plan §0.5)", k, r.memory, tun.bigKeyRefuse)
+		}
+		if tun.bigKeyWarn > 0 && r.memory >= tun.bigKeyWarn {
+			slog.Warn("redis big key",
+				slog.String("event", "redis.big_key"),
+				slog.String("key", k),
+				slog.Int64("bytes", r.memory),
+				slog.Int64("warn_bytes", tun.bigKeyWarn))
+		}
+		ttl, flags := restoreTTL(r.pttl, tun.absTTL, nowMillis)
+		if err := sw.write(record{key: []byte(k), ttl: ttl, flags: flags, dump: []byte(r.dump)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keyRead is one key as read from the source. memory is 0 when it was not asked for, or
+// the source does not permit MEMORY USAGE.
+type keyRead struct {
+	dump   string
+	pttl   time.Duration
+	memory int64
+	gone   bool
+}
+
+// readPipelined reads the keys with one ordinary pipeline. A key's value and expiry are
+// two commands, so a write landing between them can pair an old value with a new expiry
+// until the next pass.
+func readPipelined(ctx context.Context, rc goredis.Cmdable, keys []string, measure bool) ([]keyRead, error) {
+	pipe := rc.Pipeline()
+	dumps := make([]*goredis.StringCmd, len(keys))
+	pttls := make([]*goredis.DurationCmd, len(keys))
+	mems := make([]*goredis.IntCmd, len(keys))
+	for i, k := range keys {
 		dumps[i] = pipe.Dump(ctx, k)
 		pttls[i] = pipe.PTTL(ctx, k)
 		if measure {
@@ -179,103 +220,76 @@ func frameKeys(ctx context.Context, rc goredis.Cmdable, sw *syncWriter, tun copy
 	// A pipeline "error" is non-nil when ANY command failed; per-command errors
 	// (e.g. redis.Nil for a vanished key) are inspected individually below.
 	if _, err := pipe.Exec(ctx); err != nil && !errors.Is(err, goredis.Nil) {
-		return fmt.Errorf("redis: DUMP/PTTL pipeline: %w", err)
+		return nil, fmt.Errorf("redis: DUMP/PTTL pipeline: %w", err)
 	}
-
-	for i, k := range sifted {
+	out := make([]keyRead, len(keys))
+	for i, k := range keys {
 		payload, err := dumps[i].Result()
-		if errors.Is(err, goredis.Nil) {
-			continue // expired/deleted between SCAN and DUMP — skip (reconciled later)
+		if err != nil && !errors.Is(err, goredis.Nil) {
+			return nil, fmt.Errorf("redis: DUMP %q: %w", k, err)
 		}
-		if err != nil {
-			return fmt.Errorf("redis: DUMP %q: %w", k, err)
-		}
-		d := pttls[i].Val()
-		if d == time.Duration(-2) {
-			continue // key gone
-		}
+		out[i] = keyRead{dump: payload, pttl: pttls[i].Val(), gone: err != nil || pttls[i].Val() == time.Duration(-2)}
 		if measure {
-			if used, err := mems[i].Result(); err == nil {
-				if tun.bigKeyRefuse > 0 && used >= tun.bigKeyRefuse {
-					return fmt.Errorf("redis: key %q is %d bytes, over the big_key_refuse_bytes cap (%d): refusing to copy (redis-plan §0.5)", k, used, tun.bigKeyRefuse)
-				}
-				if tun.bigKeyWarn > 0 && used >= tun.bigKeyWarn {
-					slog.Warn("redis big key",
-						slog.String("event", "redis.big_key"),
-						slog.String("key", k),
-						slog.Int64("bytes", used),
-						slog.Int64("warn_bytes", tun.bigKeyWarn))
-				}
-			}
-		}
-		ttl, flags := restoreTTL(d, tun.absTTL, nowMillis)
-		if err := sw.write(record{key: []byte(k), ttl: ttl, flags: flags, dump: []byte(payload)}); err != nil {
-			return err
+			out[i].memory = mems[i].Val()
 		}
 	}
-	return nil
+	return out, nil
 }
 
-// restoreBatch bounds how many RESTOREs are pipelined per round-trip group.
-const restoreBatch = 256
+// readAtomically reads each key's value and expiry in a transaction of its own.
+func (s *Source) readAtomically(ctx context.Context, _ goredis.Cmdable, keys []string, measure bool) ([]keyRead, error) {
+	txs := make([]keyWrite, len(keys))
+	for i, k := range keys {
+		txs[i] = keyWrite{key: k, tx: true, cmds: [][]any{{"DUMP", k}, {"PTTL", k}}}
+		if measure {
+			txs[i].cmds = append(txs[i].cmds, []any{"MEMORY", "USAGE", k})
+		}
+	}
+	out := make([]keyRead, len(keys))
+	for i, res := range s.db.runWrites(ctx, txs) {
+		if res.err != nil {
+			return nil, fmt.Errorf("redis: read %q in a transaction: %w", keys[i], res.err)
+		}
+		dump, ok := res.vals[0].(string)
+		ms, _ := res.vals[1].(int64)
+		out[i] = keyRead{dump: dump, pttl: time.Duration(ms), gone: !ok || ms == -2}
+		if ms > 0 {
+			out[i].pttl = time.Duration(ms) * time.Millisecond
+		}
+		if measure {
+			out[i].memory, _ = res.vals[2].(int64)
+		}
+	}
+	return out, nil
+}
 
-// restoreStream reads the DUMP framing and applies each record with RESTORE ...
-// REPLACE, batched into pipelines. A single failing RESTORE (bad payload, target
-// RDB too old, etc.) halts loud — never silently skipped (CLAUDE.md §1.7). When
-// staged is non-nil, each restored key is recorded there (so a later DeleteAbsent
-// in the same ApplyTx knows which keys were upserted this pass).
-func restoreStream(ctx context.Context, db *conn, r io.Reader, staged map[string]bool) (int64, error) {
-	var total int64
-	recs := make([]record, 0, restoreBatch)
-
-	flush := func() error {
-		if len(recs) == 0 {
-			return nil
-		}
-		pipe := db.pipeline()
-		cmds := make([]*goredis.Cmd, len(recs))
-		for i, rec := range recs {
-			args := []any{"RESTORE", string(rec.key), rec.ttl, string(rec.dump), "REPLACE"}
-			if rec.flags&flagAbsTTL != 0 {
-				args = append(args, "ABSTTL")
-			}
-			cmds[i] = pipe.Do(ctx, args...)
-			if staged != nil {
-				staged[string(rec.key)] = true
-			}
-		}
-		if _, err := pipe.Exec(ctx); err != nil {
-			for i, c := range cmds {
-				if e := c.Err(); e != nil {
-					return fmt.Errorf("redis: RESTORE %q: %w", string(recs[i].key), e)
-				}
-			}
-			return fmt.Errorf("redis: RESTORE pipeline: %w", err)
-		}
-		total += int64(len(recs))
-		recs = recs[:0]
+// ReadKeysAtomically makes every later read of a key take its value and expiry together,
+// if the source permits transactions (engine.AtomicKeyReader).
+func (s *Source) ReadKeysAtomically(ctx context.Context) error {
+	if s.db == nil {
+		return errNotConnected
+	}
+	if s.cluster || s.atomicReads.Load() {
 		return nil
 	}
-
-	for {
-		rec, err := readRecord(r)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return total, err
-		}
-		recs = append(recs, rec)
-		if len(recs) >= restoreBatch {
-			if err := flush(); err != nil {
-				return total, err
-			}
-		}
+	err := s.db.forEachShard(ctx, func(ctx context.Context, rc goredis.Cmdable) error {
+		_, err := rc.Pipelined(ctx, func(p goredis.Pipeliner) error {
+			p.Do(ctx, "MULTI")
+			p.Do(ctx, "EXEC")
+			return nil
+		})
+		return err
+	})
+	switch {
+	case err == nil:
+		s.atomicReads.Store(true)
+	case commandRefused(err):
+		slog.Info("redis: the source does not permit MULTI/EXEC, so a key's value and expiry are read one after the other; a write landing between them is corrected on the next pass",
+			slog.String("event", "redis.plain_reads"))
+	default:
+		return fmt.Errorf("redis: check whether the source permits transactions: %w", err)
 	}
-	if err := flush(); err != nil {
-		return total, err
-	}
-	return total, nil
+	return nil
 }
 
 // restoreTTL maps a source PTTL to the framed (ttl, flags): relative ms by default

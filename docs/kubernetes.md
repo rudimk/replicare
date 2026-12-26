@@ -201,7 +201,7 @@ dropped; a writable `emptyDir` is mounted at `/tmp`. Grant the daemon's database
 least privilege documented in
 [`deploy/`](https://github.com/rudimk/replicare/tree/main/deploy) - [`grants-*.sql`](https://github.com/rudimk/replicare/tree/main/deploy) for Postgres / MySQL, and
 [`acl-*-redis.txt`](https://github.com/rudimk/replicare/tree/main/deploy) for Redis(note the
-explicit `+restore` on Redis targets). Mount a CA bundle through `extraVolumes` /
+explicit `+restore` on Redis targets, and the "WITHOUT RESTORE" section for a target that can't grant it). Mount a CA bundle through `extraVolumes` /
 `extraVolumeMounts` when using `tls: verify-full`.
 
 ## Worked example: in-cluster Redis to ElastiCache
@@ -218,7 +218,10 @@ version, otherwise pre-flight blocks.
 
 `RESTORE` also has to be permitted on the target. It's `@dangerous`, so grant `+restore` through
 RBAC, and run `replicare validate` against the real endpoint first, since some managed tiers
-restrict commands.
+restrict commands. If the target refuses `RESTORE`, `validate` says so, and `replicare` writes with
+ordinary commands instead(see
+[Targets that refuse `RESTORE`](redis.md#targets-that-refuse-restore)); the version rule above
+doesn't apply then.
 
 For TLS and AUTH, set `tls: require`(or `verify-full`) and the RBAC `user` / `password` on the
 target block. Redis `tls` defaults to `disable`, so it has to be set explicitly.

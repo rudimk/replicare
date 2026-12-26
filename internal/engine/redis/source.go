@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/rudimk/replicare/internal/engine"
 )
@@ -40,6 +41,10 @@ type Source struct {
 	// metaRecon is the cluster metadata-keyspace rolling SCAN state (deletes /
 	// tombstones), held across ReadDirtyKeys calls alongside recon (data keyspace).
 	metaRecon *reconState
+
+	// atomicReads takes each key's value and expiry in one MULTI … EXEC
+	// (ReadKeysAtomically). Off unless the target is written with ordinary commands.
+	atomicReads atomic.Bool
 }
 
 var (
@@ -47,6 +52,7 @@ var (
 	_ engine.ClusterReadSource   = (*Source)(nil)
 	_ engine.OriginAwareCapturer = (*Source)(nil)
 	_ engine.TombstoneGC         = (*Source)(nil)
+	_ engine.AtomicKeyReader     = (*Source)(nil)
 )
 
 // Connect opens the (standalone, RM0) Redis client and pings it.
