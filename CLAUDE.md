@@ -164,9 +164,36 @@ Therefore, for Redis:
 **Implemented (v1, `internal/engine/redis`, plan `.sisyphus/redis-plan.md`):**
 - **Transport = `DUMP` → `RESTORE … REPLACE`, value-faithful** — RDB-serialized bytes moved
   verbatim over a private length-prefixed binary framing (`{key, ttl, flags, dump}`); the target
-  re-encodes, so it is *value*-faithful, not *byte*-faithful across a version gap. **Never
-  reconstructs or transforms** (§1.7 holds, no exception). Six native types + TTL; STREAM
-  groups/PEL preserved.
+  re-encodes, so it is *value*-faithful, not *byte*-faithful across a version gap. Six native types +
+  TTL; STREAM groups/PEL preserved.
+- **Second write route: ordinary commands, only when the target refuses `RESTORE` (decision by the
+  owner, reversing "never reconstructs, no exception"; one-way syncs).** The key's *structure* is
+  rebuilt (`SET`/`RPUSH`/`SADD`/`ZADD`/`HSET`/`XADD`…), every value inside it byte for byte; §1.7 still
+  holds: nothing is coerced, truncated or altered. `RESTORE` stays the default and is untouched.
+  - **Choice (`route.go`)**: no config. `Sink.askRoute` sends every master a `RESTORE` with a payload
+    that is not a DUMP payload (nothing can be written) and reads the reply; only a refusal of the
+    *command* (`commandRefused`: NOPERM on the command, unknown/disabled command, also inside an
+    EXECABORT) switches. OOM, READONLY, MISCONF, NOPERM on a key and network errors never do. The write
+    commands are asked about queued in a MULTI that is DISCARDed; one every key needs being refused →
+    pre-flight BLOCK. A refusal mid-run re-asks, switches and re-sends the batch; it never switches back
+    without a restart.
+  - **Read**: still `DUMP` (the sink decodes the payload, `rdb.go`), so one consistent read for any type
+    and no new source grants; value + PTTL in one MULTI/EXEC where the source permits it
+    (`engine.AtomicKeyReader`). An unknown payload type or bad checksum is an error, never a guess.
+  - **Write (`rebuild.go`, `transactions.go`)**: one MULTI … EXEC per key (DEL, build in ≤1000-item /
+    1 MiB commands, expiry), single-key so cluster-safe, no temp keys. A MULTI can't follow ASK: a key
+    in a slot being moved is retried ~3 s, then reported and written on a later pass.
+  - **Refused by name, never dropped** (rest of the batch is still written): module values; hash field
+    TTLs below Redis 7.4 / Valkey 9; streams whose counters differ from their content (≥7.0 source)
+    below 7.0; consumers with nothing pending below 6.2. **Not carried**: a stream consumer's idle /
+    inactive times (no command sets them; WARN `redis.consumer_times` once per stream).
+  - **Version gate relaxed to INFO on this route** (the target never parses the source's RDB; what it
+    can't hold is refused per key), and **missing-module relaxed to WARN** (loading the module would not
+    help without RESTORE, and Redis 8 always reports bundled modules, so a block would rule out every
+    older target).
+  - **Visible**: `engine.WriteRouter`/`WriteRoute`; `target.write_route` event,
+    `replicare_target_write_route_info{sync,target,route}`, `validate`, `plan`, `status`, dashboard.
+  - **Active-active needs RESTORE** (its Lua apply calls it): refused → pre-flight BLOCK.
 - **Upserts = rolling `SCAN` reconciliation** — every streaming pass re-reads the present keys and
   RESTOREs them (idempotent → convergent). A **bounded pass-boundary state machine** holds the
   live per-shard SCAN cursor across ticks and emits one bounded batch per call: memory is
@@ -1249,7 +1276,9 @@ nothing waiting", and telling that from "replicare is stuck" took an hour of han
   (privilege-gated; on ElastiCache/managed set it via a parameter group instead).
 - **Target:** `RESTORE`, `DEL`, `SCAN`, `EXISTS`, `INFO`, `MODULE LIST` (+ `CLUSTER SHARDS/SLOTS`).
   **`RESTORE` is `@dangerous` and must be granted EXPLICITLY (`+restore`)** — it is the single
-  elevated command replicare needs, the one foot-gun; scope the ACL key pattern tightly.
+  elevated command replicare needs, the one foot-gun; scope the ACL key pattern tightly. **Where it
+  can't be granted** (one-way only): `+multi +exec +set +rpush +sadd +zadd +hset +pexpire(at)` and the
+  stream commands instead (preset section "WITHOUT RESTORE"; optional `+multi +exec` on the source).
 - **No** admin, **no** `REPLICAOF`/`FLUSH*`/`CLUSTER` admin, **no** `notify-keyspace-events` change
   required for correctness (only the optional accelerator).
 
@@ -1353,19 +1382,19 @@ invasive.
 | Stack | Go 1.23+, `pgx` v5, `go-redis` v9, MIT, module `github.com/rudimk/replicare`. |
 | Compatibility | **Must read from very old source Postgres**; keep source SQL conservative; target may use modern features. |
 | Redis engine fit | **Overload the neutral vocabulary** (`TableRef`→ replication unit, `KeyValues`→ one `[]byte` key, text COPY→ private binary DUMP framing); **single-member acyclic components + a thin `ApplyTx`**; **near-zero neutral edits** — reuse copy/apply/state/config/observability, plus one additive optional `KeyLister`/`KeyExister` delete-reconciliation seam and a `Schema.Capabilities` field. |
-| Redis transport | **`DUMP` → `RESTORE … REPLACE`, value-faithful** (not byte-faithful across versions; the target re-encodes); `[]byte` end-to-end. **No reconstruction, no incremental — §1.7 holds, no exception.** |
+| Redis transport | **`DUMP` → `RESTORE … REPLACE`, value-faithful** (not byte-faithful across versions; the target re-encodes); `[]byte` end-to-end. **Only when the target refuses `RESTORE`** (found out by asking, one-way syncs): the key's structure is rebuilt with ordinary commands in one MULTI/EXEC per key, every value inside byte for byte, and what can't be written in full is refused by name. No incremental transport; §1.7 holds (no value is ever altered). See §3.2. |
 | Redis CDC | **Upserts = full-keyspace `SCAN` reconciliation** (re-read every pass, idempotent RESTORE; nothing written to the source). **Deletes = durable target-vs-source keyspace diff** via the additive interface; **notifications + optional seen-set = accelerators only** (droppable, never trusted, no reseed trigger). Cutover + restart run a full sweep. |
-| Redis pre-flight | **BLOCK newer→older (RDB-version, in pure `Preflight`)**; **BLOCK missing-module (via `Schema.Capabilities` at introspect)**; no type-coercion axis. |
+| Redis pre-flight | **BLOCK newer→older (RDB-version, in pure `Preflight`)**; **BLOCK missing-module (via `Schema.Capabilities` at introspect)**; both relaxed (INFO / WARN) on a target written with ordinary commands, where a key it can't hold is refused by name; BLOCK when a mesh member refuses `RESTORE`, or a one-way target refuses the ordinary commands too; no type-coercion axis. |
 | Redis atomicity | **Per-key idempotent apply, NO cross-key / group atomicity** — a deliberate departure from §8.1's per-component transaction (Redis has no such transaction; each RESTORE/DEL is atomic on its own). |
 | Redis checkpointing | **Coarse phase** (per-unit snapshot-complete); SCAN cursor **not** durably resumable; `Watermark`/`DeleteRange`/`Lo` are **no-ops**; both the reconciliation scan and the delete sweep hold a live cursor across ticks and emit **O(batch), never O(keyset)** batches. |
 | Redis TTL | **RELATIVE by default** (skew-safe; `-1`→ no-expiry, `-2`/expired → delete); `ABSTTL` opt-in from server `TIME`. |
 | Redis state store | **Reused Postgres, no new code**; nothing on the source. **A Redis→Redis sync still requires a Postgres state store** (documented wart). |
 | Redis cluster | Per-master `SCAN` + subscription + delete-sweep; topology via `CLUSTER SHARDS`/`SLOTS`; parallelism unit = shard; per-key ops sidestep cross-slot; **delete detection master-pinned** (replica lag → false deletes); DB 0 only. |
-| Redis privileges | Redis 6+ ACL, no admin; **`+restore` granted explicitly** (`@dangerous`); notification-enable/`PSUBSCRIBE` are privilege-gated extras (`deploy/acl-*-redis.txt`). |
+| Redis privileges | Redis 6+ ACL, no admin; **`+restore` granted explicitly** (`@dangerous`); notification-enable/`PSUBSCRIBE` are privilege-gated extras (`deploy/acl-*-redis.txt`). Without `+restore`: the ordinary write commands instead (§12). |
 | Redis non-goals (v1) | **Redis fan-out** (one source → many Redis targets), **Sentinel-hardened failover**, **Dragonfly**, cross-engine — deferred. **Redis active-active IS shipped** (MM6: metadata-keyspace version register, version-guarded Lua apply, tombstone deletes; .sisyphus/multi-master-design.md §5.4). |
 | Redis multi-master (MM6) | **Shipped.** Capture-less, so the `(hlc,node,deleted,vhash)` register lives in a **parallel metadata keyspace** (`\x00rc:m:{slot}K`, co-located in K's slot for atomic value+register Lua). Local writes detected by a **logical-value fingerprint** (version-gap-stable, not DUMP bytes); apply is **version-guarded** (loop suppression + LWW in one compare); deletes are **tombstones** (stateless sweep disabled in mesh); tombstone **GC by age**. Metadata excluded from all data ops at `selection.match`. One-way Redis unchanged. Correctness on the local gate (`REPLICARE_REDIS=1`); pure logic in CI. |
 | CI vs local (MySQL) | **MySQL runs in CI** (decision, 0.7.3): job `integration-mysql` → `task test:integration:mysql:ci` brings up the 5.7→8.4 MySQL harness + the Postgres harness (state store) and runs `./internal/engine/mysql/...` + `./internal/daemon/...` with `REPLICARE_MYSQL=1`. Before this, MySQL correctness was a local-only gate and never ran on a PR. |
-| CI vs local (Redis) | **Standalone Redis runs in CI** (decision, 0.7.3): job `integration-redis` → `task test:integration:redis:ci` brings up the 6.2→7.4 standalone Redis harness + the Postgres harness (state store) and runs `./internal/engine/redis/...` + `./internal/daemon/...` with `REPLICARE_REDIS=1`. **Redis Cluster stays a LOCAL gate** (`REPLICARE_REDIS_CLUSTER=1`; its harness needs host networking + `redis-cli`); the tri-engine daemon test via `task test:integration:tri`. The Postgres job is `integration-postgres`. |
+| CI vs local (Redis) | **Standalone Redis runs in CI** (decision, 0.7.3): job `integration-redis` → `task test:integration:redis:ci` brings up the 6.2→7.4 standalone Redis harness + the Postgres harness (state store) and runs `./internal/engine/redis/...` + `./internal/daemon/...` with `REPLICARE_REDIS=1`. The same harness has targets that refuse `RESTORE` (ACL on Redis 7.4 / 8 and Valkey 9, renamed command on Redis 5), so the ordinary-commands route runs in CI too. **Redis Cluster stays a LOCAL gate** (`REPLICARE_REDIS_CLUSTER=1`, a Redis 7.4 and a Valkey 9 cluster; its harness needs host networking + `redis-cli`); the tri-engine daemon test via `task test:integration:tri`. The Postgres job is `integration-postgres`. |
 
 ---
 

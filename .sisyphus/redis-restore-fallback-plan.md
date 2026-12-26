@@ -47,7 +47,11 @@ such a key is refused by name.
   memory limits all fail at queue time and abort the whole transaction, leaving the old value.
 - Streams: `XADD` each entry; `XSETID` for last ID / entries-added / max-deleted ID; `XGROUP CREATE …
   ENTRIESREAD`; `CREATECONSUMER`; `XCLAIM … TIME RETRYCOUNT FORCE JUSTID`. A pending entry whose
-  message is gone needs a placeholder message, claimed then removed inside the transaction.
+  message is gone needs a placeholder message: those are added first, claimed, then trimmed away
+  (`XTRIM MAXLEN 0`, `XSETID 0-0`) before the real entries go in, all inside the transaction. No
+  `XDEL`, which would leave a trace in max-deleted-ID.
+- Cluster: a `MULTI` cannot follow `ASK`, so a key in a slot being moved is retried for ~3 s, then
+  reported and written on a later pass.
 
 ## Refused by name
 
