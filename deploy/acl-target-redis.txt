@@ -27,9 +27,37 @@ ACL SETUSER replicare on >CHANGE-ME ~* resetchannels \
 # NO CONFIG, no FLUSH*, no REPLICAOF, no CLUSTER admin, no SUBSCRIBE. The target
 # only receives RESTOREs and DELs within the key pattern.
 #
+# If this user cannot be given RESTORE (some managed services refuse it to everyone),
+# leave `+restore` out and use the section "WITHOUT RESTORE" below.
+#
 # replicare NEVER creates or alters target types, modules, or the schema; a
 # missing module or an older RDB version fails loud at pre-flight rather than
 # being "repaired" (CLAUDE.md §1.7). The pre-existing target is your responsibility.
+
+# --- WITHOUT RESTORE ---
+# When the target refuses RESTORE, replicare notices at start-up and rebuilds each key
+# with ordinary write commands instead, every value inside it byte for byte. Only a
+# one-way sync can do this. The user then needs these, in place of `+restore`:
+#
+# ACL SETUSER replicare on >CHANGE-ME ~* resetchannels \
+#   +ping +info +scan +exists +module|list \
+#   +multi +exec +del \
+#   +set +rpush +sadd +zadd +hset +pexpire +pexpireat \
+#   +xadd +xtrim +xsetid +xclaim +xgroup|create +xgroup|createconsumer
+#
+# and, on Redis 7.4 / Valkey 9 or later, for hashes whose fields have their own expiry
+# (older servers do not know the command and reject the rule):
+#
+# ACL SETUSER replicare +hpexpireat
+#
+#   +multi +exec     each key is replaced in one transaction, so readers never see it
+#                    half built
+#   +del             empties the key inside that transaction (and the delete sweep)
+#   +set … +hset     strings, lists, sets, sorted sets and hashes
+#   +pexpire(at)     the key's expiry (pexpireat only with `ttl_mode: absttl`)
+#   +x…              streams: entries, IDs and counters, consumer groups, pending entries
+# Leave out the +x… line if there are no streams: replicare warns at start-up, and a
+# stream, if one turns up, stops the sync by name rather than being skipped.
 
 # --- Cluster ---
 # Grant the SAME user on EVERY master node; per-key RESTORE/DEL route by slot and

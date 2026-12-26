@@ -161,7 +161,7 @@ tasks:
       - REPLICARE_INTEGRATION=1 REPLICARE_MYSQL=1 go test -count=1 -p 1 {{.PKG}}
 
   harness:redis:up:
-    desc: Start the multi-version standalone Redis test harness (6.2 source + 7.4 target)
+    desc: Start the standalone Redis test harness (6.2 source + 7.4 target, plus Valkey 9, Redis 8 and a Redis 5 without RESTORE)
     cmds:
       - docker compose -f test/harness-redis/docker-compose.yml up -d --wait
 
@@ -193,6 +193,24 @@ tasks:
     cmds:
       - docker compose -f test/harness-redis-cluster/docker-compose.yml down -v
 
+  harness:valkey:cluster:up:
+    desc: Start the 3-node Valkey Cluster harness and assert cluster_state:ok (Linux/host-net only)
+    cmds:
+      - docker compose -f test/harness-valkey-cluster/docker-compose.yml up -d --wait node1 node2 node3
+      - docker compose -f test/harness-valkey-cluster/docker-compose.yml up cluster-init
+      # Poll until the cluster forms (a node healthcheck can't assert this without
+      # deadlocking the one-shot init).
+      - >-
+        for i in $(seq 1 30); do
+          redis-cli -p 7010 cluster info 2>/dev/null | grep -q 'cluster_state:ok' && { echo "cluster_state:ok"; exit 0; };
+          sleep 1;
+        done; echo "cluster did not reach state ok" >&2; exit 1
+
+  harness:valkey:cluster:down:
+    desc: Stop and remove the Valkey Cluster harness
+    cmds:
+      - docker compose -f test/harness-valkey-cluster/docker-compose.yml down -v
+
   test:integration:redis:
     desc: Run Redis integration tests against the 6.2->7.4 standalone harness (brings it up/down)
     cmds:
@@ -201,10 +219,12 @@ tasks:
       - REPLICARE_INTEGRATION=1 REPLICARE_REDIS=1 go test -count=1 -p 1 {{.PKG}}
 
   test:integration:redis:cluster:
-    desc: Run Redis cluster integration tests against the 3-node cluster harness (Linux/host-net)
+    desc: Run Redis cluster integration tests against the 3-node Redis and Valkey cluster harnesses (Linux/host-net)
     cmds:
       - task: harness:redis:cluster:up
       - defer: { task: harness:redis:cluster:down }
+      - task: harness:valkey:cluster:up
+      - defer: { task: harness:valkey:cluster:down }
       - REPLICARE_INTEGRATION=1 REPLICARE_REDIS_CLUSTER=1 go test -count=1 -p 1 ./internal/engine/redis/
 
   test:integration:dual:

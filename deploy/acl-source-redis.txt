@@ -40,6 +40,14 @@ ACL SETUSER replicare on >CHANGE-ME ~* resetchannels \
 # Correctness never depends on notifications; if they are off or unprivileged the
 # rolling SCAN reconciliation still converges.
 
+# --- OPTIONAL: when the TARGET refuses RESTORE ---
+# The source is still read with DUMP, so nothing above changes. replicare then also reads
+# each key's value and expiry in one transaction, so the two always belong together. If
+# these are not granted it logs that and reads them one after the other, as it does with
+# RESTORE; a write landing between the two is put right on the next pass.
+#
+# ACL SETUSER replicare +multi +exec
+
 # --- Cluster ---
 # Grant the SAME user on EVERY master node. replicare runs SCAN, the delete
 # sweep, and (optionally) the per-node notification subscription per master, and

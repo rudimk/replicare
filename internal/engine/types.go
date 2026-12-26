@@ -123,6 +123,9 @@ type Capabilities struct {
 	// module absent on the target means a module-typed value cannot be RESTOREd
 	// faithfully, so pre-flight blocks it.
 	Modules []string
+	// WriteRoute is how this target will be written to (Redis targets only; nil on a
+	// source and for engines with a single route).
+	WriteRoute *WriteRoute
 }
 
 // Selection describes which tables a sync replicates: include/exclude lists with

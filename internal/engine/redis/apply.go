@@ -23,6 +23,7 @@ import (
 // the RM6 delete sweep stages nothing then "deletes absent" the missing keys (all
 // absent → all DELeted).
 type redisApplyTx struct {
+	sink    *Sink
 	db      *conn
 	staged  map[string]bool
 	cluster bool // MM6 mesh: version-guarded apply, no blind deletes
@@ -38,7 +39,7 @@ func (s *Sink) BeginApply(_ context.Context, _ bool, _ []engine.TableRef) (engin
 	if s.db == nil {
 		return nil, errNotConnected
 	}
-	return &redisApplyTx{db: s.db, staged: map[string]bool{}, cluster: s.cluster}, nil
+	return &redisApplyTx{sink: s, db: s.db, staged: map[string]bool{}, cluster: s.cluster}, nil
 }
 
 // StageUpsert reads the faithful re-read framing and applies it. One-way: RESTORE ...
@@ -48,7 +49,7 @@ func (tx *redisApplyTx) StageUpsert(ctx context.Context, _ engine.TableRef, _ []
 	if tx.cluster {
 		return stageUpsertCluster(ctx, tx.db, reread, tx.staged)
 	}
-	_, err := restoreStream(ctx, tx.db, reread, tx.staged)
+	_, err := tx.sink.writeStream(ctx, reread, tx.staged)
 	return err
 }
 
