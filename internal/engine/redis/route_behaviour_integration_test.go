@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,7 +76,10 @@ func TestCommandsClusterSlotMoves(t *testing.T) {
 	owner, err := admin.owner(ctx, key)
 	must(t, err)
 	var other *goredis.Client
+	var mu sync.Mutex // the masters are visited side by side
 	must(t, admin.cluster.ForEachMaster(ctx, func(ctx context.Context, c *goredis.Client) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if c.Options().Addr == "127.0.0.1:7002" || (other == nil && c.Options().Addr != owner.Options().Addr) {
 			if c.Options().Addr != owner.Options().Addr {
 				other = c

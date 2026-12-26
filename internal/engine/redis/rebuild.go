@@ -3,6 +3,7 @@ package redis
 import (
 	"math"
 	"slices"
+	"sort"
 )
 
 // This file turns a decoded key (rdb.go) into the ordinary commands that recreate it, for
@@ -295,8 +296,12 @@ func (s *streamValue) supportedBy(caps commandCaps) error {
 		if s.entriesAdded != uint64(len(s.entries)) || !s.maxDeleted.zero() {
 			return unsupported("the stream's entries-added / max-deleted-entry-id counters need Redis 7.0 or later on the target")
 		}
+		// Nothing was ever deleted, so a group's entries-read counter only repeats how many
+		// entries it has passed (or is -1, "not known"): nothing is lost without it. Any
+		// other value is.
 		for _, g := range s.groups {
-			if g.entriesRead != s.estimateEntriesRead(g.last) {
+			passed := sort.Search(len(s.entries), func(i int) bool { return g.last.less(s.entries[i].id) })
+			if g.entriesRead != -1 && g.entriesRead != int64(passed) {
 				return unsupported("group %q's entries-read counter needs Redis 7.0 or later on the target", g.name)
 			}
 		}

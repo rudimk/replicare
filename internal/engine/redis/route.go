@@ -251,7 +251,7 @@ func (c *conn) probeCommands(ctx context.Context) (map[string]bool, error) {
 		opt := *cl.Options()
 		opt.MaxRetries, opt.PoolSize, opt.MinIdleConns = -1, 1, 0
 		own := goredis.NewClient(&opt)
-		defer own.Close()
+		defer func() { _ = own.Close() }()
 
 		note := func(name string, err error) error {
 			var reply goredis.Error

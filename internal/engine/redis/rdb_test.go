@@ -96,7 +96,8 @@ func TestDecodeServerDumps(t *testing.T) {
 			}
 			got = m
 		}
-		if !reflect.DeepEqual(got, exp) && !(v.kind == kindZSet && sameScores(got, exp)) {
+		same := reflect.DeepEqual(got, exp) || v.kind == kindZSet && sameScores(got, exp)
+		if !same {
 			t.Errorf("%s %q (type %d):\n got %q\nwant %q", d.Server, d.Key, d.Dump[0], got, exp)
 		}
 		if d.Key == "hash:packedfieldttl" {
