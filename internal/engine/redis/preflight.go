@@ -54,20 +54,23 @@ func buildPreflight(syncName string, srcVersion, tgtVersion int, source, target 
 			Category: "rdb-version",
 			Message: fmt.Sprintf("target Redis (%d) is older than source (%d): RESTORE rejects a "+
 				"newer RDB payload on an older server (DUMP payload version or checksum are wrong). "+
-				"Upgrade the target to at least the source version, or replicate the other direction "+
-				"(redis-plan §0.2)", tgtVersion, srcVersion),
+				"Upgrade the target to at least the source version, or replicate the other direction", tgtVersion, srcVersion),
 		})
 	}
 
-	// Module gate: every source module must be present on the target.
-	if missing := missingModules(source, target); len(missing) > 0 {
+	// Module gate: every source module must be present on the target. Not without RESTORE:
+	// no module's values can be written then, whatever the target has loaded, so asking
+	// for the module would not help. That is a warning below, and a key holding such a
+	// value stops the sync by name. (Redis 8 always has modules, used or not, so blocking
+	// would rule out every older target.)
+	if missing := missingModules(source, target); len(missing) > 0 && !commands {
 		for _, m := range missing {
 			r.Findings = append(r.Findings, engine.Finding{
 				Severity: engine.SevBlock,
 				Category: "missing-module",
 				Message: fmt.Sprintf("module %q is loaded on the source but not the target: a value of a "+
 					"module type cannot be RESTOREd without the identical module, and replicare never "+
-					"reconstructs it (§1.7). Load %q on the target (redis-plan §0.2)", m, m),
+					"reconstructs it. Load %q on the target", m, m),
 			})
 		}
 	}
@@ -75,7 +78,7 @@ func buildPreflight(syncName string, srcVersion, tgtVersion int, source, target 
 	if commands && source != nil && len(source.Capabilities.Modules) > 0 {
 		r.Findings = append(r.Findings, engine.Finding{
 			Severity: engine.SevWarn,
-			Category: "write-route",
+			Category: "source-modules",
 			Message: fmt.Sprintf("the source has modules loaded (%s), and a value of a module's own type cannot be "+
 				"written without RESTORE: such a key stops the sync by name. Keys of the ordinary types are fine",
 				strings.Join(source.Capabilities.Modules, ", ")),
@@ -101,7 +104,7 @@ func buildPreflight(syncName string, srcVersion, tgtVersion int, source, target 
 
 // routeFindings reports how the target will be written to, and what that rules out.
 func routeFindings(route engine.WriteRoute) []engine.Finding {
-	f := engine.Finding{Severity: engine.SevInfo, Category: "write-route"}
+	f := engine.Finding{Severity: engine.SevInfo, Category: engine.FindingWriteRoute}
 	switch {
 	case route.Blocked != "":
 		f.Severity = engine.SevBlock
@@ -117,7 +120,7 @@ func routeFindings(route engine.WriteRoute) []engine.Finding {
 	for _, l := range route.Limits {
 		out = append(out, engine.Finding{
 			Severity: engine.SevWarn,
-			Category: "write-route",
+			Category: engine.FindingWriteRoute,
 			Message:  "not possible on this target without RESTORE, and stops the sync by name if met: " + l,
 		})
 	}

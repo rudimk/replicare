@@ -393,7 +393,7 @@ func checkCommandsMatch(t *testing.T, ctx context.Context, from, to *conn, fromC
 	tgtVer, tgtFork := identify(t, ctx, to)
 	keys := seedFixtures(t, ctx, from)
 	must(t, src.ReadKeysAtomically(ctx))
-	if !src.atomicReads {
+	if !src.atomicReads.Load() {
 		t.Fatal("the source permits transactions, but reads are not atomic")
 	}
 	// Something of another type is already there under each key.

@@ -83,7 +83,7 @@ func TestUnitRef(t *testing.T) {
 }
 
 // TestPreflightWriteRoute: the route is always reported, and without RESTORE the version
-// gate gives way while modules and refused commands do not.
+// gate gives way as does the module one; refused write commands do not.
 func TestPreflightWriteRoute(t *testing.T) {
 	target := func(r engine.WriteRoute) *engine.Schema {
 		s := schemaWith()
@@ -110,8 +110,13 @@ func TestPreflightWriteRoute(t *testing.T) {
 	if newer.Blocked() || severity(newer, "rdb-version") != engine.SevInfo || severity(newer, "write-route") != engine.SevWarn {
 		t.Errorf("newer to older without RESTORE: %+v", newer.Findings)
 	}
-	if r := buildPreflight("s", 70200, 70200, schemaWith("bf"), target(commands)); !r.Blocked() {
-		t.Error("a module missing on the target must block on either route")
+	// Loading the module on the target would not help without RESTORE: a warning, and a
+	// key holding a module's value is refused by name when it is met.
+	if r := buildPreflight("s", 70200, 70200, schemaWith("bf"), target(commands)); r.Blocked() || severity(r, "source-modules") != engine.SevWarn {
+		t.Errorf("source modules without RESTORE: %+v", r.Findings)
+	}
+	if r := buildPreflight("s", 70200, 70200, schemaWith("bf"), target(restore)); !r.Blocked() {
+		t.Error("a module missing on the target must block with RESTORE")
 	}
 	commands.Blocked = "the target also refuses SADD"
 	if r := buildPreflight("s", 70200, 70200, schemaWith(), target(commands)); !r.Blocked() {

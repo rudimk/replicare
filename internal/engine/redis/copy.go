@@ -163,7 +163,7 @@ func (s *Source) frameKeys(ctx context.Context, rc goredis.Cmdable, sw *syncWrit
 
 	measure := tun.bigKeyWarn > 0 || tun.bigKeyRefuse > 0
 	read := readPipelined
-	if s.atomicReads {
+	if s.atomicReads.Load() {
 		read = s.readAtomically
 	}
 	reads, err := read(ctx, rc, sifted, measure)
@@ -269,7 +269,7 @@ func (s *Source) ReadKeysAtomically(ctx context.Context) error {
 	if s.db == nil {
 		return errNotConnected
 	}
-	if s.cluster || s.atomicReads {
+	if s.cluster || s.atomicReads.Load() {
 		return nil
 	}
 	err := s.db.forEachShard(ctx, func(ctx context.Context, rc goredis.Cmdable) error {
@@ -282,7 +282,7 @@ func (s *Source) ReadKeysAtomically(ctx context.Context) error {
 	})
 	switch {
 	case err == nil:
-		s.atomicReads = true
+		s.atomicReads.Store(true)
 	case commandRefused(err):
 		slog.Info("redis: the source does not permit MULTI/EXEC, so a key's value and expiry are read one after the other; a write landing between them is corrected on the next pass",
 			slog.String("event", "redis.plain_reads"))

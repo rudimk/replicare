@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/rudimk/replicare/internal/engine"
 )
@@ -43,7 +44,7 @@ type Source struct {
 
 	// atomicReads takes each key's value and expiry in one MULTI … EXEC
 	// (ReadKeysAtomically). Off unless the target is written with ordinary commands.
-	atomicReads bool
+	atomicReads atomic.Bool
 }
 
 var (
