@@ -247,6 +247,15 @@ func (e *Enricher) Enrich(ctx context.Context, name string, base status.Report) 
 			notes = appendNote(notes, fmt.Sprintf("target %q unreachable: %v", tgtName, err))
 			continue
 		}
+		if wr, ok := sink.(engine.WriteRouter); ok {
+			rctx, rcancel := context.WithTimeout(ctx, e.timeout)
+			if r, err := wr.WriteRoute(rctx); err == nil {
+				base.WriteRoutes = append(base.WriteRoutes, status.RouteStatus{Target: tgtName, WriteRoute: r})
+			} else {
+				notes = appendNote(notes, fmt.Sprintf("target %q: how it is written to: %v", tgtName, err))
+			}
+			rcancel()
+		}
 		sinkVerifier, sinkCanCount := sink.(engine.Verifier)
 		sinkDown := false
 		for _, rt := range tables {

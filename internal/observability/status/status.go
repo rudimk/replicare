@@ -35,6 +35,9 @@ type Report struct {
 	// Error is set when the sync's state could not be read from the state store; the
 	// report then holds only what the live reads found.
 	Error string `json:"error,omitempty"`
+	// WriteRoutes is, per target, how it is written to, where the engine has more than one
+	// way (Redis; read live from the target).
+	WriteRoutes []RouteStatus `json:"write_routes,omitempty"`
 	// Indexes is, per target, the plain indexes taken down for the initial copy and
 	// how many are built again (empty when none were taken down).
 	Indexes []IndexStatus `json:"deferred_indexes,omitempty"`
@@ -51,6 +54,12 @@ type Report struct {
 	// Activity is, per target, when the last change was copied and whether the source has
 	// gone quiet for longer than usual (empty until a change has been copied).
 	Activity []ActivityStatus `json:"activity,omitempty"`
+}
+
+// RouteStatus is how one target is written to.
+type RouteStatus struct {
+	Target string `json:"target"`
+	engine.WriteRoute
 }
 
 // ActivityStatus is one target's source activity: when the last change was copied and to

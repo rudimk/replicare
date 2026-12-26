@@ -118,6 +118,9 @@ const (
 	// again once the sync streams. Total saved and how many are back, per target, and the
 	// build in flight: which index, its phase, and how far through that phase it is.
 	MetricIndexesDeferred = "replicare_deferred_indexes"
+	// MetricTargetWriteRoute is how a target is written to, where the engine has more
+	// than one way (Redis: restore, or commands when the target refuses RESTORE).
+	MetricTargetWriteRoute = "replicare_target_write_route_info"
 	// MetricTargetTriggers counts the target's own triggers kept from firing on
 	// replicare's writes, by how (LabelHow).
 	MetricTargetTriggers       = "replicare_target_triggers"
@@ -174,6 +177,7 @@ var Metrics = []Metric{
 	{MetricInitialCopyProgress, Gauge, "Share of the initial copy done, 0..1: size-weighted, counting the link-filling pass; under 1 until every table is done", []string{LabelSync}},
 	{MetricLinkFillRowsTotal, Counter, "Rows whose links the link-filling pass has set, for tables in a loop of foreign keys", []string{LabelSync, LabelTable}},
 	{MetricLinkFillRowsTarget, Gauge, "Rows the link-filling pass will touch (the table's row estimate)", []string{LabelSync, LabelTable}},
+	{MetricTargetWriteRoute, Gauge, "How a Redis target is written to: 1 on the route in use (restore, or commands when the target refuses RESTORE)", []string{LabelSync, LabelTarget, "route"}},
 	{MetricTargetTriggers, Gauge, "The target's own triggers kept from firing on replicare's writes, by how: replica_mode (they skip replicare's connections) or switched_off", []string{LabelSync, LabelTarget, LabelHow}},
 	{MetricIndexesDeferred, Gauge, "Plain target indexes taken down for the initial copy, to be built again once the sync streams", []string{LabelSync, LabelTarget}},
 	{MetricIndexesBuilt, Gauge, "Of those, how many have been built again and are usable", []string{LabelSync, LabelTarget}},
@@ -271,6 +275,7 @@ const (
 	EventSyncStartFailed      = "sync.start_failed"
 	EventSyncStarting         = "sync.starting"
 	EventSyncTables           = "sync.tables_selected"
+	EventTargetWriteRoute     = "target.write_route"
 	EventPreflightFinding     = "preflight.finding"
 	EventCaptureInstalling    = "capture.installing"
 	EventCopyProgress         = "copy.progress"

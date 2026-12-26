@@ -252,7 +252,7 @@ tasks:
       - REPLICARE_INTEGRATION=1 REPLICARE_MYSQL=1 go test -count=1 -p 1 ./internal/engine/mysql/... ./internal/daemon/...
 
   test:integration:redis:ci:
-    desc: CI's Redis job - the Redis engine tests and the daemon's Redis tests (6.2 -> 7.4, Postgres state store)
+    desc: CI's Redis job - the Redis engine tests and the daemon's Redis tests (6.2 -> 7.4, plus targets that refuse RESTORE on Redis 5/7.4/8 and Valkey 9; Postgres state store)
     cmds:
       # A Redis sync keeps its state in Postgres (v1's only StateStore backend), so the
       # Postgres harness comes up too. Only the two packages with Redis tests run here.

@@ -387,6 +387,22 @@ func (t *Telemetry) SetPhase(sync string, table engine.TableRef, phase string) {
 // state.Phase values; listed here to keep telemetry free of a state import).
 var tablePhases = []string{"initial_copy", "streaming"}
 
+// SetTargetWriteRoute publishes how a target is written to: 1 on the route in use, 0 on
+// the other.
+func (t *Telemetry) SetTargetWriteRoute(sync, target, route string) {
+	if t.reg == nil {
+		return
+	}
+	g := t.reg.Gauge(observability.MetricTargetWriteRoute)
+	for _, r := range []string{engine.RouteRestore, engine.RouteCommands} {
+		v := 0.0
+		if r == route {
+			v = 1
+		}
+		g.WithLabelValues(sync, target, r).Set(v)
+	}
+}
+
 // AddRowsCopied advances the initial-copy rows counter for a table.
 func (t *Telemetry) AddRowsCopied(sync string, table engine.TableRef, n int64) {
 	if t.reg == nil || n <= 0 {

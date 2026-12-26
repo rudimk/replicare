@@ -58,6 +58,10 @@ func Render(w io.Writer, plans []SyncPlan, configPath string) {
 				continue
 			}
 			renderFindings(w, t.Findings)
+			if r := t.WriteRoute; r != nil {
+				fmt.Fprintf(w, "    Writing: the target is %s\n", r)
+				list(w, "      not possible on this target: ", r.Limits)
+			}
 			renderCopy(w, t)
 			renderIndexes(w, p, t, configPath)
 			renderTriggers(w, p, t, configPath)

@@ -77,6 +77,9 @@ func (d *Daemon) logStage(ctx context.Context, job, target, msg string) {
 // and an ERROR when nothing is left to replicate.
 func (d *Daemon) logPreflight(ctx context.Context, job, target string, matched int, sel engine.Selection, r *engine.PreflightReport) {
 	for _, f := range r.Findings {
+		if f.Category == engine.FindingWriteRoute && f.Severity != engine.SevBlock {
+			continue // useWriteRoute reports the route
+		}
 		level := "INFO"
 		switch f.Severity {
 		case engine.SevWarn:
@@ -105,6 +108,51 @@ func (d *Daemon) logPreflight(ctx context.Context, job, target string, matched i
 		d.tel.LogEvent(ctx, state.Event{Sync: job, Target: target, Level: "INFO", Event: observability.EventSyncTables,
 			Message: fmt.Sprintf("replicating %s (%s)", tablesWord(n), selection)})
 	}
+}
+
+// useWriteRoute logs, records and counts how a target is written to, for an engine with
+// more than one way (engine.WriteRouter), and keeps all three right if it changes while
+// running. Without RESTORE it also has src read each key's value and expiry together.
+// Each source and sink pair is given to it once; only the first (announce) reports.
+func (d *Daemon) useWriteRoute(ctx context.Context, job, target string, src engine.Source, sink engine.Sink, announce bool) error {
+	wr, ok := sink.(engine.WriteRouter)
+	if !ok {
+		return nil
+	}
+	readTogether := func(r engine.WriteRoute) error {
+		if a, ok := src.(engine.AtomicKeyReader); ok && r.Name == engine.RouteCommands {
+			return a.ReadKeysAtomically(ctx)
+		}
+		return nil
+	}
+	report := func(prefix string, r engine.WriteRoute) {
+		d.tel.SetTargetWriteRoute(job, target, r.Name)
+		e := state.Event{Sync: job, Target: target, Level: "INFO", Event: observability.EventTargetWriteRoute,
+			Message: prefix + "the target is " + r.String()}
+		if r.Name == engine.RouteCommands {
+			e.Level = "WARN"
+		}
+		if len(r.Limits) > 0 {
+			e.Message += ". It cannot take, and the sync stops by name on: " + strings.Join(r.Limits, "; ")
+		}
+		d.tel.LogEvent(ctx, e)
+		_ = d.store.RecordEvent(ctx, e)
+	}
+	wr.OnWriteRouteChange(func(r engine.WriteRoute) {
+		report("changed while running: ", r)
+		if err := readTogether(r); err != nil {
+			d.tel.LogEvent(ctx, state.Event{Sync: job, Target: target, Level: "WARN", Event: observability.EventTargetWriteRoute,
+				Message: "a key's value and expiry are still read one after the other: " + err.Error()})
+		}
+	})
+	r, err := wr.WriteRoute(ctx)
+	if err != nil {
+		return fmt.Errorf("find out how the target can be written to: %w", err)
+	}
+	if announce {
+		report("", r)
+	}
+	return readTogether(r)
 }
 
 // blockedDetail lists every blocking pre-flight finding, one per line, for the error a
