@@ -4,7 +4,7 @@ All notable changes to replicare are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.13.0]
 
 - **New: Redis targets that refuse `RESTORE`.** A one-way Redis sync no longer depends on the target
   allowing `RESTORE`, which some managed services block. When the target refuses it(an ACL, or a
